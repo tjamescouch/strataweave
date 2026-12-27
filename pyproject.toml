@@ -1,0 +1,15 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "sel-worldgen"
+version = "0.1.0"
+description = "100% MIT Pure-Procedural World Generator powered by Selection Calculus (.sel) and HeightMap TBN Strata — lowers to C++/Metal, WebGL2 GLSL, WebGPU WGSL, JavaScript, and Python."
+readme = "README.md"
+license = {text = "MIT"}
+requires-python = ">=3.10"
+dependencies = ["numpy>=1.24"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
