@@ -343,12 +343,11 @@ def synthesize_tileable_textures(
     nx, ny, nz = -du, -dv, np.ones_like(du)
     inv_len = 1.0 / np.maximum(np.sqrt(nx * nx + ny * ny + nz * nz), 1e-6)
     normals = np.stack([nx * inv_len, ny * inv_len, nz * inv_len], axis=-1).astype(np.float32)
-    low, mid, high = np.array(pal.lowland, np.float32), np.array(pal.midland, np.float32), np.array(pal.highland, np.float32)
-    rgb = np.where(
-        bump[..., None] < 0.5,
-        low + (mid - low) * (bump[..., None] * 2.0),
-        mid + (high - mid) * ((bump[..., None] - 0.5) * 2.0),
-    )
+    channels = [
+        np.asarray(DEFAULT_FABRIC.call("strata_channel", bump, pal.lowland[c], pal.midland[c], pal.highland[c]), dtype=np.float32)
+        for c in range(3)
+    ]
+    rgb = np.stack(channels, axis=-1)
     albedo = np.clip(rgb * 255.0, 0.0, 255.0).astype(np.uint8)
     return albedo, bump, normals
 
@@ -364,9 +363,13 @@ def synthesize_equirect_skybox(
     theta = np.linspace(0.0, 2.0 * math.pi, width, endpoint=False)[None, :]
     phi = np.linspace(0.5 * math.pi, -0.5 * math.pi, height)[:, None]
     elev = np.clip(np.sin(phi), 0.0, 1.0)
-    zen, hor = np.array(pal.sky_zenith, np.float32), np.array(pal.sky_horizon, np.float32)
-    t = np.power(1.0 - elev, 2.2)[..., None]
-    sky = zen * (1.0 - t) + hor * t
+    sky = np.stack(
+        [
+            np.asarray(DEFAULT_FABRIC.call("sky_rayleigh_channel", elev, pal.sky_zenith[c], pal.sky_horizon[c]), dtype=np.float32)
+            for c in range(3)
+        ],
+        axis=-1,
+    )
     clouds = np.asarray(DEFAULT_FABRIC.call("sky_cloud_field", theta, phi, float(seed)), dtype=np.float32)
     cloud_mask = np.clip((clouds - (1.0 - pal.cloud_cover)) * 2.4, 0.0, 1.0) * (elev > 0.04)
     sky = sky * (1.0 - 0.55 * cloud_mask[..., None]) + np.array([0.96, 0.97, 0.99], np.float32) * (0.55 * cloud_mask[..., None])

@@ -42,7 +42,16 @@ sky_cloud_field(theta, phi, seed) =
 sky_aurora_ribbon(theta, phi) =
   exp(-(((sin(phi) - 0.42)^2) / 0.018)) * (0.5 + 0.5 * sin(6.0 * theta + 2.0 * phi))
 
--- 5. Wind-Swaying 3D Grass Blade Tip Displacement
+-- 5. Pure-.sel Strata Albedo Blending & Atmospheric Rayleigh Horizon Curve
+strata_channel(bump_t, low_c, mid_c, high_c) =
+  low_c * ((1.0 - bump_t) * (1.0 - bump_t))
+  + 2.0 * mid_c * bump_t * (1.0 - bump_t)
+  + high_c * (bump_t * bump_t)
+
+sky_rayleigh_channel(elev, zen_c, hor_c) =
+  zen_c * (1.0 - ((1.0 - elev)^2)) + hor_c * ((1.0 - elev)^2)
+
+-- 6. Wind-Swaying 3D Grass Blade Tip Displacement
 grass_sway_x(x, z, time, phase, height_t) =
   (height_t^2) * (0.18 * sin(time * 2.4 + 0.05 * x + phase) + 0.07 * cos(time * 4.1 + 0.08 * z))
 
