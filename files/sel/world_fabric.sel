@@ -24,12 +24,16 @@ water(x, z, time, w0, wz0) =
   + 0.54 * cos(0.016 * x - 0.038 * z - time * (1.08 + 0.14 * wz0))
   + 0.28 * sin(0.085 * x + 0.072 * z - time * 1.95)
 
--- 3. Seamless Tileable 2*pi Periodic Multi-Octave FBM Texture Weave & Analytical Bump Tangents ('[u], '[v])
+-- 3. Seamless Tileable 2*pi Periodic Domain-Warped Organic FBM Weave & Analytical Bump Tangents ('[u], '[v])
+weave_qu(u, v, phase) = u + 0.38 * sin(2.0 * v + phase) + 0.21 * cos(3.0 * u - 2.0 * v - 0.7 * phase)
+weave_qv(u, v, phase) = v + 0.38 * cos(2.0 * u - 1.3 * phase) + 0.21 * sin(2.0 * u + 3.0 * v + 1.1 * phase)
+
 fbm_weave(u, v, phase) =
-  0.50 * sin(3.0 * u + phase) * cos(3.0 * v - phase)
-  + 0.28 * sin(7.0 * u - 2.0 * v + 1.7 * phase)
-  + 0.14 * cos(13.0 * u + 11.0 * v - 0.9 * phase)
-  + 0.08 * sin(23.0 * u - 19.0 * v + 2.3 * phase)
+  0.44 * sin(2.0 * weave_qu(u, v, phase) + phase) * cos(2.0 * weave_qv(u, v, phase) - 0.6 * phase)
+  + 0.28 * cos(3.0 * weave_qu(u, v, phase) - 4.0 * weave_qv(u, v, phase) + 1.7 * phase)
+  + 0.18 * sin(5.0 * weave_qu(u, v, phase) + 3.0 * weave_qv(u, v, phase) - 1.1 * phase)
+  + 0.10 * cos(7.0 * u - 8.0 * weave_qv(u, v, phase) + 2.3 * phase)
+  + 0.06 * sin(11.0 * weave_qu(u, v, phase) + 9.0 * v - 1.9 * phase)
 
 bump_du(u, v, phase) = '[u] fbm_weave(u, v, phase)
 bump_dv(u, v, phase) = '[v] fbm_weave(u, v, phase)
@@ -57,3 +61,29 @@ grass_sway_x(x, z, time, phase, height_t) =
 
 grass_sway_z(x, z, time, phase, height_t) =
   (height_t^2) * (0.15 * cos(time * 2.1 + 0.05 * z + phase) + 0.06 * sin(time * 3.8 - 0.07 * x))
+
+-- 7. Abstract Aperiodic Golden-Ratio Domain-Warped Silk Manifold & Chain-Rule Tangents ('[u], '[v])
+warp_u(u, v, phase) = u + 0.62 * sin(1.15 * v + phase) + 0.28 * cos(2.18 * u - 1.73 * v + 0.7 * phase)
+warp_v(u, v, phase) = v + 0.62 * cos(1.08 * u - 0.8 * phase) + 0.28 * sin(1.94 * v + 1.618 * u - 0.5 * phase)
+
+silk_manifold(u, v, phase) =
+  0.56 * sin(1.35 * warp_u(u, v, phase) + 0.4 * phase) * cos(1.22 * warp_v(u, v, phase) - 0.3 * phase)
+  + 0.32 * cos(2.618 * warp_u(u, v, phase) - 1.92 * warp_v(u, v, phase) + 1.1 * phase)
+  + 0.19 * sin(4.236 * warp_u(u, v, phase) + 3.14 * warp_v(u, v, phase) - 0.8 * phase)
+  + 0.09 * cos(6.854 * warp_u(u, v, phase) - 5.12 * warp_v(u, v, phase) + 1.9 * phase)
+
+silk_du(u, v, phase) = '[u] silk_manifold(u, v, phase)
+silk_dv(u, v, phase) = '[v] silk_manifold(u, v, phase)
+
+-- 8. Abstract Swirling Streamfunction Caustic Potential, Symplectic Curl & Laplacian ('[u] '[u] + '[v] '[v])
+flow_p(u, v, phase) = u + 0.74 * sin(1.25 * v - 0.6 * u + phase) + 0.31 * cos(2.45 * v + 1.4 * u)
+flow_q(u, v, phase) = v + 0.74 * cos(1.18 * u + 0.55 * v - 0.7 * phase) + 0.31 * sin(2.35 * u - 1.6 * v)
+
+caustic_psi(u, v, phase) =
+  0.64 * sin(1.42 * flow_p(u, v, phase) + 0.88 * cos(1.75 * flow_q(u, v, phase)))
+  + 0.42 * cos(2.31 * flow_q(u, v, phase) - 1.54 * flow_p(u, v, phase) + phase)
+  + 0.24 * sin(3.85 * flow_p(u, v, phase) + 2.95 * flow_q(u, v, phase) - 1.2 * phase)
+
+caustic_curl_x(u, v, phase) = -('[v] caustic_psi(u, v, phase))
+caustic_curl_y(u, v, phase) = '[u] caustic_psi(u, v, phase)
+caustic_laplacian(u, v, phase) = ('[u] ('[u] caustic_psi(u, v, phase))) + ('[v] ('[v] caustic_psi(u, v, phase)))
