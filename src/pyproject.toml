@@ -3,9 +3,9 @@ requires = ["setuptools>=68.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "sel-worldgen"
+name = "strataweave"
 version = "0.1.0"
-description = "100% MIT Pure-Procedural World Generator powered by Selection Calculus (.sel) and HeightMap TBN Strata — lowers to C++/Metal, WebGL2 GLSL, WebGPU WGSL, JavaScript, and Python."
+description = "100% MIT Procedural Texture, Bump Normal, Skybox, Biome Strata & Terrain Fabric authored in Selection Calculus (.sel) and lowered to C++/Metal, WebGL2 GLSL, WebGPU WGSL, JS, and Python."
 readme = "README.md"
 license = {text = "MIT"}
 requires-python = ">=3.10"
