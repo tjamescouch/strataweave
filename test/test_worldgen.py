@@ -2,11 +2,14 @@ import unittest
 import numpy as np
 from strataweave import (
     BIOMES,
+    BUILDING_SURFACES,
     DEFAULT_FABRIC,
     WORLD_FABRIC_SEL_PATH,
+    synthesize_building_surface,
     synthesize_equirect_skybox,
     synthesize_tileable_textures,
 )
+import math
 
 
 class TestStrataWeavePureSel(unittest.TestCase):
@@ -50,6 +53,32 @@ class TestStrataWeavePureSel(unittest.TestCase):
         self.assertIn("#version 300 es", targets["webgl2_glsl"])
         self.assertIn("fn sel_sky_cloud_field", targets["webgpu_wgsl"])
         self.assertIn("export function sel_grass_sway_x", targets["javascript_esm"])
+
+    def test_building_surfaces_tile_and_their_bump_normals_are_the_sel_derivatives(self) -> None:
+        self.assertEqual(set(BUILDING_SURFACES), {"concrete", "block", "corrugated", "plate"})
+        rng = np.random.default_rng(3)
+        u = rng.uniform(0.0, 2.0 * math.pi, 400)
+        v = rng.uniform(0.0, 2.0 * math.pi, 400)
+        eps = 1e-6
+        for key in BUILDING_SURFACES:
+            h = lambda a, b: np.asarray(DEFAULT_FABRIC.call(f"{key}_height", a, b, 0.7))
+            # the '[u] and '[v] derivatives against central differences
+            fd_u = (h(u + eps, v) - h(u - eps, v)) / (2.0 * eps)
+            fd_v = (h(u, v + eps) - h(u, v - eps)) / (2.0 * eps)
+            scale = max(1.0, float(np.abs(fd_u).max()), float(np.abs(fd_v).max()))
+            self.assertLess(float(np.abs(fd_u - DEFAULT_FABRIC.call(f"{key}_du", u, v, 0.7)).max()) / scale, 1e-6, key)
+            self.assertLess(float(np.abs(fd_v - DEFAULT_FABRIC.call(f"{key}_dv", u, v, 0.7)).max()) / scale, 1e-6, key)
+            # whole-number frequencies: the surface repeats every 2*pi in u and in v
+            self.assertLess(float(np.abs(h(u + 2.0 * math.pi, v) - h(u, v)).max()), 1e-9, key)
+            self.assertLess(float(np.abs(h(u, v - 2.0 * math.pi) - h(u, v)).max()), 1e-9, key)
+            albedo, height, normals = synthesize_building_surface(key, size=64, seed=5)
+            self.assertEqual(albedo.shape, (64, 64, 3))
+            self.assertEqual(height.shape, (64, 64))
+            self.assertTrue(np.allclose(np.linalg.norm(normals, axis=-1), 1.0, atol=1e-5))
+        targets = DEFAULT_FABRIC.emit_targets()
+        for key in BUILDING_SURFACES:
+            self.assertIn(f"float sel_{key}_du(", targets["webgl2_glsl"])
+            self.assertIn(f"export function sel_{key}_dv(", targets["javascript_esm"])
 
 
 if __name__ == "__main__":

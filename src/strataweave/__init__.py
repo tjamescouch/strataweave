@@ -377,3 +377,58 @@ def synthesize_equirect_skybox(
         ribbon = np.asarray(DEFAULT_FABRIC.call("sky_aurora_ribbon", theta, phi), dtype=np.float32)
         sky += pal.aurora * ribbon[..., None] * np.array([0.10, 0.72, 0.48], np.float32)
     return np.clip(sky * 255.0, 0.0, 255.0).astype(np.uint8)
+
+
+# Building surfaces (`world_fabric.sel` section 9): what each is called in the .sel, its
+# colours from dark to light, and its size in metres for one 2*pi tile.
+@dataclass(frozen=True)
+class BuildingSurface:
+    key: str
+    label: str
+    dark: tuple[float, float, float]
+    light: tuple[float, float, float]
+    tile_m: float
+    rust: tuple[float, float, float] | None = None
+
+
+BUILDING_SURFACES: dict[str, BuildingSurface] = {
+    "concrete": BuildingSurface("concrete", "Board-formed cast concrete", (0.46, 0.45, 0.43), (0.80, 0.79, 0.76), 4.0),
+    "block": BuildingSurface("block", "Concrete block", (0.44, 0.44, 0.42), (0.78, 0.77, 0.74), 3.2),
+    "corrugated": BuildingSurface("corrugated", "Corrugated galvanised steel", (0.50, 0.53, 0.55), (0.68, 0.70, 0.71), 6.0,
+                                  rust=(0.45, 0.22, 0.10)),
+    "plate": BuildingSurface("plate", "Riveted steel plate", (0.22, 0.25, 0.28), (0.52, 0.56, 0.60), 8.0),
+}
+
+
+def synthesize_building_surface(
+    key: str = "concrete",
+    size: int = 256,
+    seed: int = 42,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Evaluate a `.sel` building surface into a tileable albedo (uint8), height and analytical normal map.
+
+    The normals come from the surface's own `'[u]` / `'[v]` derivatives in `world_fabric.sel`.
+    Corrugated steel takes its colour from `corrugated_rust`; the others from their `_tone`.
+    """
+    surf = BUILDING_SURFACES[key]
+    u = np.linspace(0.0, 2.0 * math.pi, size, endpoint=False)
+    uu, vv = np.meshgrid(u, u, indexing="xy")
+    phase = float(seed % 997) * 0.173
+    height = np.asarray(DEFAULT_FABRIC.call(f"{key}_height", uu, vv, phase), dtype=np.float64)
+    du = np.asarray(DEFAULT_FABRIC.call(f"{key}_du", uu, vv, phase), dtype=np.float64)
+    dv = np.asarray(DEFAULT_FABRIC.call(f"{key}_dv", uu, vv, phase), dtype=np.float64)
+    # d/du of the height per tile, scaled to a slope per pixel-ish so the bump reads at any size
+    k = 1.0 / 16.0
+    nx, ny, nz = -du * k, -dv * k, np.ones_like(du)
+    inv_len = 1.0 / np.sqrt(nx * nx + ny * ny + nz * nz)
+    normals = np.stack([nx * inv_len, ny * inv_len, nz * inv_len], axis=-1).astype(np.float32)
+    dark, light = np.array(surf.dark), np.array(surf.light)
+    if surf.rust is not None:
+        rust = np.clip((np.asarray(DEFAULT_FABRIC.call("corrugated_rust", uu, vv, phase)) - 0.25) * 1.8, 0.0, 1.0)[..., None]
+        sheen = 0.5 + 0.5 * np.asarray(DEFAULT_FABRIC.call("concrete_mottle", uu, vv, phase))[..., None]
+        rgb = (1.0 - rust) * (dark + (light - dark) * sheen) + rust * np.array(surf.rust)
+    else:
+        tone = np.clip(np.asarray(DEFAULT_FABRIC.call(f"{key}_tone", uu, vv, phase)), 0.0, 1.0)[..., None]
+        rgb = dark + (light - dark) * tone
+    albedo = np.clip(rgb * 255.0, 0.0, 255.0).astype(np.uint8)
+    return albedo, height.astype(np.float32), normals
