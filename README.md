@@ -12,6 +12,23 @@
 ### 2. Six Pure-`.sel` Tactile Micro-Relief Strata Swatches
 ![Six Pure-SEL Tactile Micro-Relief Swatches](files/images/03_six_strata_micro_reliefs.png)
 
+### 3. Building Surfaces: Cast Concrete, Concrete Block, Corrugated Steel & Riveted Plate
+![Building surfaces: albedo, SEL bump normals, lit](files/images/04_building_surfaces.png)
+
+Section 9 of `world_fabric.sel`. Each surface has a height field and a tone (or rust) field.
+Every frequency is a whole number, so the tiles repeat without a seam. The bump normals are the
+height's own `'[u]` / `'[v]` derivatives, differentiated symbolically from the `.sel` and lowered to
+every target. `synthesize_building_surface(key)` bakes one into albedo, height and normal maps.
+The tests check those derivatives against finite differences and check that every surface is periodic.
+Columns: albedo, normal map, and two tiles lit side by side.
+
+| key | surface | tile |
+| --- | --- | --- |
+| `concrete` | board-formed cast concrete: 8 form boards, tie holes, bug holes, runoff streaks | 4 m |
+| `block` | concrete block: 8 courses of 4, alternate courses offset by half a block | 3.2 m |
+| `corrugated` | corrugated galvanised steel: 24 ribs, lapped sheets, rust streaks from the laps | 6 m |
+| `plate` | riveted steel plate: 4 x 2 plates, rivet rows along each seam | 8 m |
+
 ## Repository Layout
 
 - [`.github/`](.github/) — Continuous Integration workflow testing pure-`.sel` AST symbolic differentiation, procedural texture/skybox weaving, and multi-target GPU shader emission.
