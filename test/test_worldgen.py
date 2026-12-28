@@ -55,7 +55,7 @@ class TestStrataWeavePureSel(unittest.TestCase):
         self.assertIn("export function sel_grass_sway_x", targets["javascript_esm"])
 
     def test_building_surfaces_tile_and_their_bump_normals_are_the_sel_derivatives(self) -> None:
-        self.assertEqual(set(BUILDING_SURFACES), {"concrete", "block", "corrugated", "plate"})
+        self.assertEqual(set(BUILDING_SURFACES), {"concrete", "block", "corrugated", "plate", "glass"})
         rng = np.random.default_rng(3)
         u = rng.uniform(0.0, 2.0 * math.pi, 400)
         v = rng.uniform(0.0, 2.0 * math.pi, 400)

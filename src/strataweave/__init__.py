@@ -397,6 +397,8 @@ BUILDING_SURFACES: dict[str, BuildingSurface] = {
     "corrugated": BuildingSurface("corrugated", "Corrugated galvanised steel", (0.50, 0.53, 0.55), (0.68, 0.70, 0.71), 6.0,
                                   rust=(0.45, 0.22, 0.10)),
     "plate": BuildingSurface("plate", "Riveted steel plate", (0.22, 0.25, 0.28), (0.52, 0.56, 0.60), 8.0),
+    # 6 bays of 2 m, 4 floors of 3.5 m
+    "glass": BuildingSurface("glass", "Glass curtain wall", (0.07, 0.13, 0.19), (0.74, 0.77, 0.80), 13.0),
 }
 
 
