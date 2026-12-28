@@ -12,7 +12,7 @@
 ### 2. Six Pure-`.sel` Tactile Micro-Relief Strata Swatches
 ![Six Pure-SEL Tactile Micro-Relief Swatches](files/images/03_six_strata_micro_reliefs.png)
 
-### 3. Building Surfaces: Cast Concrete, Concrete Block, Corrugated Steel & Riveted Plate
+### 3. Building Surfaces: Cast Concrete, Concrete Block, Corrugated Steel, Riveted Plate & Glass Curtain Wall
 ![Building surfaces: albedo, SEL bump normals, lit](files/images/04_building_surfaces.png)
 
 Section 9 of `world_fabric.sel`. Each surface has a height field and a tone (or rust) field.
@@ -28,6 +28,7 @@ Columns: albedo, normal map, and two tiles lit side by side.
 | `block` | concrete block: 8 courses of 4, alternate courses offset by half a block | 3.2 m |
 | `corrugated` | corrugated galvanised steel: 24 ribs, lapped sheets, rust streaks from the laps | 6 m |
 | `plate` | riveted steel plate: 4 x 2 plates, rivet rows along each seam | 8 m |
+| `glass` | glass curtain wall: 6 bays x 4 floors, proud mullions and transoms, spandrel bands, slightly bowed panes | 13 m |
 
 ## Repository Layout
 
