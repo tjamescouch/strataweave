@@ -26,6 +26,13 @@ global stack, mathematical, code-generation, and licensing rules for strataweave
 - inline scalar numeric constants as floating-point literals with an explicit decimal point or exponent so WGSL, GLSL, and Metal never reject integer-float type mismatches
 - expand `x^2` and `x^3` into direct multiplication rather than `pow()` calls so negative bases evaluate cleanly on IEEE and GPU shader targets
 
+## zero-backend browser studio & deployment
+
+- deploy the interactive studio as a static zero-backend bundle rooted at `viewer/index.html` on GitHub Pages with no runtime server, API call, or server-side compilation step [not-implemented: zero-backend webgpu studio]
+- execute `.sel` parsing, symbolic differentiation (`'[u]`, `'[v]`, `'[x]`, `'[z]`), shader emission, 3D PBR rendering, and PNG/EXR map export strictly client-side in browser JavaScript or WebAssembly [not-implemented: zero-backend webgpu studio]
+- target WebGPU (`webgpu_wgsl`, `fn sel_<name>`) first whenever `navigator.gpu` and a compatible adapter are present, and fall back automatically to WebGL2 (`webgl2_glsl`, `#version 300 es`) with matching analytical `-grad h` unit normals [not-implemented: zero-backend webgpu studio]
+- provide keyboard-accessible ARIA controls (`role`, `aria-label`, `aria-valuetext`) for preset switching, biome and architectural parameters, orbit camera controls, and live compilation diagnostics [not-implemented: zero-backend webgpu studio]
+
 ## verification
 
 - run `PYTHONPATH=src python3 -m unittest discover -s test -v` on every change
