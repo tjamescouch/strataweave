@@ -1,6 +1,8 @@
 # StrataWeave
 
-![Analytical Gradient Silk & Thin-Film Normal Manifold](files/images/01_analytical_silk_manifold.png)
+[![Analytical Gradient Silk & Thin-Film Normal Manifold](files/images/01_analytical_silk_manifold.png)](https://tjamescouch.github.io/strataweave/)
+
+**[Open it in your browser](https://tjamescouch.github.io/strataweave/)**
 
 100% MIT procedural differential fabric, analytical tangent-space bump normals, spectral wave caustics, and multi-strata surface weaves authored directly in **Selection Calculus (`.sel`)** ([`files/sel/world_fabric.sel`](files/sel/world_fabric.sel)) and lowered AST-to-AST to **Apple Metal (`.metal`) / C++**, **WebGL2 GLSL (`#version 300 es`)**, **WebGPU WGSL**, **JavaScript ESM**, and **NumPy**.
 
