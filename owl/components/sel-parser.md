@@ -1,31 +1,29 @@
 # sel-parser
 
-lexical scanner and pratt parser that transforms selection calculus source text into immutable syntax trees.
+lexical scanner and pratt parser transforming selection calculus source text into value-comparable immutable syntax trees across python and browser javascript.
 
 ## state
 
-- token stream with line, column, whitespace-adjacency (`space_before`, `glued_next`), and delimiter context
-- frozen syntax tree node definitions for literals, identifiers, unary and binary operators, function calls, juxtaposition, norms, lambdas, binders, and top-level definitions
+- token stream carrying line, column, whitespace-adjacency, and delimiter context
+- immutable syntax tree node structures for literals, identifiers, unary and binary operators, function calls, juxtaposition, norms, lambdas, binders, and top-level definitions
 
 ## capabilities
 
-- tokenize selection calculus source text and format line-and-column syntax diagnostics
+- tokenize Selection Calculus source text and format line-and-column syntax diagnostics across identical Python (`strataweave._sel_ast`) and browser ES module (`viewer/sel.mjs`) implementations
 - resolve whitespace-sensitive prefix and infix constructs including glued calls `f(x)`, spaced juxtaposition `f x`, negated arguments `f -x`, nested norms `||x||`, postfix derivatives `u'`, and bracketed binders (`'[x]`, `+[i]`, `@[u]`)
-- reject ambiguous unparenthesized additive bodies inside multiplicative or summation reductions (`+[i]`, `*[i]`, `int[x]`) and emit warnings when an unparenthesized `'[x]` gradient binder spans `+` or `-`
-- prefer an external upstream selection calculus parser package when present on the host path and fall back to the bundled parser seamlessly
-- lower full selection calculus tensor, recurrence, module, and solver-strategy constructs [partial: bundled AST parses the full grammar, while StrataWeave lowering consumes only scalar constants and pure scalar function definitions]
+- reject ambiguous unparenthesized additive bodies inside multiplicative or summation reductions (`+[i]`, `*[i]`, `int[x]`) and warn when an unparenthesized `'[x]` gradient binder spans `+` or `-`
+- prefer an external upstream `sel` parser package when installed in Python and fall back to the bundled parser seamlessly
+- lower tensor, recurrence, module, and `@` solver-strategy constructs into surface shaders [partial: parser produces full Selection Calculus ASTs across all binder forms, while surface shader lowering consumes scalar constants and pure scalar function definitions]
 
 ## interfaces
 
 exposes:
-- `parse(source)` - parse a multi-statement program into a list of immutable statement nodes
-- `parse_expr(source)` - parse a single expression into an immutable expression tree
-- `nodes` - immutable value-comparable syntax tree node classes
+- multi-statement program parser and single-expression parser returning immutable value-comparable syntax tree nodes in both Python and browser ES modules
 
 depends on:
 - source definitions from [world-fabric](world-fabric.md)
 
 ## invariants
 
-- all syntax tree nodes are immutable and compare equal by structural value
+- Python and browser JavaScript parsers produce structurally identical ASTs and reject identical invalid programs across the full grammar test corpus
 - parsing never mutates source files or evaluates target code
