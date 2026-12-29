@@ -30,11 +30,73 @@ Columns: albedo, normal map, and two tiles lit side by side.
 | `plate` | riveted steel plate: 4 x 2 plates, rivet rows along each seam | 8 m |
 | `glass` | glass curtain wall: 6 bays x 4 floors, proud mullions and transoms, spandrel bands, slightly bowed panes | 13 m |
 
+## Browser studio
+
+![The studio: a .sel source beside the surface it describes](files/images/05_browser_studio.png)
+
+[`viewer/`](viewer/) is a static page. Type a surface in `.sel` on the left and see it lit on the right. The page parses the
+source, differentiates it, writes the shaders and exports the maps itself; there is no server behind it.
+
+```sh
+python3 -m http.server 8000 --bind 127.0.0.1
+```
+
+Then open <http://127.0.0.1:8000/viewer/>. Opening the file directly does not work, because browsers do not load modules from
+`file://`. `?preset=terrain` picks what to open with, and `?backend=webgl2` skips WebGPU.
+[`.github/workflows/pages.yml`](.github/workflows/pages.yml) publishes the page when `main` changes, once Pages is set to
+"GitHub Actions" in the repository's settings.
+
+- **Source.** Presets take their text from `world_fabric.sel`. In your own surface the first two parameters are the coordinates;
+  `phase`, `seed` and `time` are supplied, and any other parameter gets a slider. While the source has an error, the last version
+  that compiled stays on screen and is labelled as such.
+- **Views.** Silk with a thin film, architectural weaves, caustics, and terrain under the sky, clouds and aurora. Sheets can be bent into
+  a column or a torus.
+- **Export.** Albedo, height and normal maps from 256 to 4096 px, as 8-bit PNG or 32-bit float EXR. In EXR the albedo is linear and
+  the height is the raw value; in PNG the height is stretched to 0..255 and its range is written in the file. Row 0 is `v = 0`,
+  and green is the slope towards larger `v`, which is down the image (the DirectX convention).
+
+WebGPU is used when the browser has it and WebGL2 otherwise, with the same formulas. The shaders carry their own sine and cosine:
+WebGPU promises only 2^-11 for the built-in ones, and the sharp seams of the building surfaces magnify that.
+
+### What was checked
+
+`test/test_studio.py` runs with the other tests. It needs node, Chrome and OpenCV, and skips what it cannot run.
+
+```sh
+PYTHONPATH=src python3 -m unittest discover -s test
+```
+
+- The browser's parser gives the Python parser's syntax trees, and every function of `world_fabric.sel` gives Python's values.
+- Every declared derivative matches fourth-order finite differences.
+- Every preset compiles and draws in Chrome on WebGPU and on WebGL2. Heights, slopes and normals read back from the GPU match Python's.
+- PNG and EXR files read back with OpenCV match `synthesize_building_surface` and `synthesize_tileable_textures`.
+- Typing, errors, rejected shaders, a lost GPU, every slider, keyboard use and control names.
+
+These passed on an Apple M3 Ultra and on Chrome's software adapter (`STRATAWEAVE_SOFTWARE_GPU=1`), which is what CI uses. Only Chrome was tried.
+
+Frame rate on the M3 Ultra in Chrome, every view, both backends: 60 fps at 1714 x 1056, the limit of the display clock. Drawing one frame at
+1920 x 1080 takes 1.0 to 2.7 ms on WebGPU and 1.5 to 4.8 ms on WebGL2. No slower GPU was measured; when one falls short, the page lowers its
+resolution. To measure yours:
+
+```sh
+python3 test/chrome.py
+```
+
+### Known limits
+
+- The silk and caustic surfaces do not repeat every 2π, so their maps have a seam when tiled, and so do columns and tori made of them. The page says so on export.
+- Shaders use 32-bit numbers. Slopes on the sharpest seams differ from Python's by up to about 0.002.
+- There are no cast shadows. The cloud and aurora fields pinch together straight overhead, as they do in the `.sel`.
+- EXR files are not compressed: a 4096 px normal map is about 200 MB.
+- `viewer/world_fabric.sel` is a symbolic link to the one in `files/sel/`. A Windows checkout needs `core.symlinks` on.
+- The page reads definitions built from `+ - * / ^ sin cos exp sqrt` and gradients. It refuses the rest of the language and says where.
+
 ## Repository Layout
 
 - [`.github/`](.github/) — Continuous Integration workflow testing pure-`.sel` AST symbolic differentiation, procedural texture/skybox weaving, and multi-target GPU shader emission.
 - [`files/`](files/) — Pure Selection Calculus procedural fabric specifications ([`files/sel/world_fabric.sel`](files/sel/world_fabric.sel)) and rendered abstract mathematical plates ([`files/images/`](files/images/)).
 - [`src/`](src/) — Standalone `.sel` symbolic differentiator (`'[u]`, `'[v]`, `'[x]`, `'[z]`), multi-target GPU/native compiler, and gallery renderer ([`src/scripts/render_abstract_gallery.py`](src/scripts/render_abstract_gallery.py)).
+- [`viewer/`](viewer/) — The browser studio: `.sel` compiler, WebGPU and WebGL2 renderers, and PNG/EXR export, in plain JavaScript.
 - [`test/`](test/) — Automated analytical derivative, unit-length normal map, skybox, and multi-target shader emission test suite.
 
 ## License

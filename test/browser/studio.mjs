@@ -1,0 +1,285 @@
+// Drives the real studio page in a frame, as /job asks, and posts what happened to /answer for test/test_studio.py to judge.
+import { OFFSETS } from "/viewer/shaders.mjs";
+import { PRESETS } from "/viewer/presets.mjs";
+
+const job = await (await fetch("/job")).json(), sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const send = (path, body) => fetch(path, { method: "POST", body });
+const errors = [];
+
+async function until(what, test, ms = 90000) {
+  for (const end = performance.now() + ms; ;) {
+    const got = test();
+    if (got) return got;
+    if (performance.now() > end) throw new Error(`timed out waiting for ${what}`);
+    await sleep(10);
+  }
+}
+
+async function open(query, w, h) {
+  const f = Object.assign(document.createElement("iframe"), { width: w, height: h, src: `/viewer/?backend=${job.backend}&${query}` });
+  document.body.replaceChildren(f);
+  await new Promise((r) => { f.onload = r; });
+  const win = f.contentWindow, $ = (id) => f.contentDocument.getElementById(id);
+  win.addEventListener("error", (e) => errors.push(e.message));
+  win.addEventListener("unhandledrejection", (e) => errors.push(String(e.reason)));
+  win.console.error = (...a) => errors.push(a.map(String).join(" "));
+  await until("the first picture", () => {
+    if ($("backend").textContent === "Not running") throw new Error($("status").textContent);
+    return win.studio?.live;
+  });
+  const s = win.studio;
+  s.state.animate = false;
+  await s.idle();
+  return { f, win, $, s };
+}
+const show = async ({ s }, key) => { s.openPreset(key); await s.idle(); };
+const change = ({ win }, el, value, type = "change") => { if (value !== null) el.value = value; el.dispatchEvent(new win.Event(type, { bubbles: true })); };
+
+/** Mean brightness and how much it varies, from the picture on the canvas. */
+function look({ s }) {
+  const g = Object.assign(document.createElement("canvas"), { width: 96, height: 64 }).getContext("2d", { willReadFrequently: true });
+  s.backend.draw(s.live.program, s.uniforms());
+  g.drawImage(s.canvas, 0, 0, 96, 64);
+  const d = g.getImageData(0, 0, 96, 64).data, y = [];
+  for (let i = 0; i < d.length; i += 4) y.push((d[i] + d[i + 1] + d[i + 2]) / 3);
+  const mean = y.reduce((a, b) => a + b) / y.length;
+  return { mean, deviation: Math.sqrt(y.reduce((a, b) => a + (b - mean) ** 2, 0) / y.length), pixels: [...d].filter((_, i) => i % 4 < 3) };
+}
+
+/** The raw values the shader computes: map 1 is (normal, height), map 2 is (h, dh/du, dh/dv, laplacian). */
+async function raw({ s }, name, map, size) {
+  const base = s.uniforms(), all = new Float32Array(size * size * 4);
+  for await (const { row, data } of s.backend.bake(s.live.program, size, (at) => { const u = base.slice(); u.set([map, at, size, 0], OFFSETS.bake); return u; })) all.set(data, row * size * 4);
+  await send(`/file/${name}`, all);
+  const at = (k, n) => [...base.slice(OFFSETS[k], OFFSETS[k] + n)];
+  return { name, map, size, height: s.live.height, view: s.live.view, anim: at("anim", 4), scale: base[OFFSETS.shape + 2], domain: at("domain", 4), extras: Object.fromEntries(s.live.linked.extras.map((n) => [n, s.state.extras[n]])) };
+}
+
+const MODES = {
+  /** Whether this browser's WebGPU can do the work: some adapters are offered and then die at their first drawing or readback. */
+  async probe() {
+    const st = await open("preset=plate", 300, 300);
+    if (st.s.backend.name !== "WebGPU") return { adapter: false };
+    for (const key of ["plate", "terrain", "silk"]) {
+      await show(st, key);
+      look(st);
+      await st.s.makeMap("normal", "png", 256);
+    }
+    return { adapter: st.s.backend.name === "WebGPU" && !st.s.backend.gone };
+  },
+
+  /** Every preset compiles, draws something, and gives its numbers. */
+  async views() {
+    const st = await open("preset=silk", 700, 520), out = { backend: st.s.backend.name, gpu: st.$("backend").title, views: {}, raw: [] };
+    for (const key of Object.keys(PRESETS)) {
+      await show(st, key);
+      const { pixels, ...seen } = look(st);
+      out.views[key] = { ...seen, status: st.$("status").textContent, bad: st.$("status").classList.contains("error"), stale: !st.$("stale").hidden, warnings: st.$("diagnostics").textContent };
+      if (key !== "file" && key !== "sky") for (const map of [1, 2]) out.raw.push({ preset: key, ...await raw(st, `${key}-${map}`, map, 32) });
+    }
+    // the frame rate is shown while something moves, and only then
+    st.s.state.animate = true;
+    out.rate = [await until("the frame rate", () => /fps/.test(st.$("rate").textContent) && st.$("rate").textContent)];
+    st.s.state.animate = false;
+    out.rate.push(await until("the picture to rest", () => /still/.test(st.$("rate").textContent) && st.$("rate").textContent));
+    // every function of the file, compiled as the page hands it out
+    await show(st, "file");
+    const code = st.s.live.fabric.emitTargets();
+    if (job.backend === "webgpu") {
+      const m = st.s.backend.device.createShaderModule({ code: code.webgpu_wgsl });
+      out.module = (await m.getCompilationInfo()).messages.filter((x) => x.type === "error").map((x) => x.message);
+    } else {
+      const { gl } = st.s.backend, s = gl.createShader(gl.FRAGMENT_SHADER);
+      gl.shaderSource(s, `${code.webgl2_glsl}\nout vec4 c;\nvoid main() { c = vec4(sel_plate_du(1.0, 2.0, 3.0)); }`);
+      gl.compileShader(s);
+      out.module = gl.getShaderParameter(s, gl.COMPILE_STATUS) ? [] : [gl.getShaderInfoLog(s)];
+    }
+    return out;
+  },
+
+  async exports() {
+    const st = await open("preset=strata", 700, 520), out = { files: [], said: {} };
+    const save = async (name, map, format, size) => { const blob = await st.s.makeMap(map, format, size); await send(`/file/${name}`, blob); out.files.push(name); };
+    for (const [key, biome, seed] of [["strata", "desert", 42], ["concrete", null, 11], ["corrugated", null, 42], ["glass", null, 42]]) {
+      await show(st, key);
+      if (biome) change(st, st.$("biome"), biome);
+      change(st, st.$("seed"), String(seed), "input");
+      for (const map of ["albedo", "height", "normal"]) for (const format of ["png", "exr"]) await save(`${key}-${map}.${format}`, map, format, 256);
+    }
+    await show(st, "concrete");
+    await save("tall.png", "height", "png", 512);          // more than one strip
+    await save("tall.exr", "height", "exr", 512);
+
+    if (job.large) { await save("large.png", "normal", "png", 4096); await save("large.exr", "height", "exr", 4096); }
+
+    // the button: names, files and what it says
+    const saved = [], make = st.win.HTMLAnchorElement.prototype.click;
+    st.win.HTMLAnchorElement.prototype.click = function () { saved.push(this.download); };
+    change(st, st.$("size"), "256");
+    const press = async () => { st.$("export").click(); await until("the export", () => !st.$("export").disabled); return st.$("exported").textContent; };
+    out.said.tiles = await press();
+    await show(st, "silk");
+    out.said.seam = await press();
+    st.s.editor.text = "h(u, v) = 1.0 / sin(0.0 * u)";       // a division by zero the compiler can see
+    st.s.recompile(); await st.s.idle();
+    out.said.stale = await press();
+    st.s.editor.text = "h(u, v) = 1.0 / (sin(u) * sin(u))";  // one only the numbers show
+    st.s.recompile(); await st.s.idle();
+    out.said.infinite = await press();
+    st.f.contentDocument.querySelectorAll("#maps input").forEach((i) => { i.checked = false; });
+    out.said.none = await press();
+    st.win.HTMLAnchorElement.prototype.click = make;
+    return { ...out, saved };
+  },
+
+  async editing() {
+    const st = await open("preset=own", 1200, 800), { $, s, win, f } = st, area = $("source"), out = { steps: {} };
+    const now = () => ({ status: $("status").textContent, error: $("status").classList.contains("error"), stale: !$("stale").hidden, list: $("diagnostics").innerText.trim(), invalid: area.getAttribute("aria-invalid"), code: s.live.linked.wgsl.length, height: s.live.height });
+    const type = (text) => { area.value = text; area.dispatchEvent(new win.Event("input", { bubbles: true })); };
+    out.steps.start = now();
+    const first = look(st).pixels, source = area.value;
+    type(source.replace("0.34 *", "0.9 *"));
+    out.steps.typing = now();
+    await s.idle();
+    out.steps.edited = now();
+    out.changed = look(st).pixels.filter((v, i) => Math.abs(v - first[i]) > 4).length;
+    // an edit keeps the camera
+    s.canvas.dispatchEvent(new win.KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+    const held = [s.cam.orbit, s.cam.tilt, s.cam.dist].join();
+    type(source.replace("0.34 *", "0.8 *"));
+    await s.idle();
+    out.camera = [s.cam.orbit, s.cam.tilt, s.cam.dist].join() === held;
+    // code the driver refuses
+    const live = s.live.program, build = s.backend.build;
+    s.backend.build = ({ wgsl, glsl }) => build.call(s.backend, { wgsl: `${wgsl}\nnonsense`, glsl: { ...glsl, mesh: [glsl.mesh[0], `${glsl.mesh[1]}\nnonsense`] } });
+    type(source.replace("0.34 *", "0.7 *"));
+    await s.idle();
+    out.steps.refused = now();
+    out.keptRefused = s.live.program === live && look(st).deviation > 1;
+    s.backend.build = build;
+    s.recompile();
+    await s.idle();
+    out.steps.accepted = now();
+    const good = s.live.program;
+    type("h(u, v) = 0.3 * sin(u");
+    await s.idle();
+    out.steps.broken = now();
+    out.kept = s.live.program === good && look(st).deviation > 1;
+    $("diagnostics").querySelector("button").click();
+    out.reveal = [f.contentDocument.activeElement === area, area.selectionStart];
+    // many edits at once: only the last counts
+    for (let i = 1; i <= 12; i++) { type(`h(u, v) = 0.0${i % 10}1 * sin(${i}.0 * u)`); await sleep(i % 3 ? 5 : 200); }
+    await s.idle();
+    out.steps.last = now();
+    const env = { "@a": Math.PI / 24, "@b": 0, "@phase": 0, "@seed": 0, "@time": 0 };
+    out.lastValue = s.live.linked.evaluate(env, 1)[0][0];
+    type("");
+    await s.idle();
+    out.steps.empty = now();
+    $("reset").click();
+    await s.idle();
+    out.steps.reset = now();
+    out.restored = area.value === source;
+    // an edited buffer survives a visit to another preset
+    type(source.replace("0.34 *", "0.5 *"));
+    await s.idle();
+    change(st, $("preset"), "plate"); await s.idle();
+    out.steps.plate = now();
+    change(st, $("preset"), "own"); await s.idle();
+    out.remembered = area.value.includes("0.5 * ripple");
+
+    // a parameter of the user's own gets a slider that changes the picture
+    const own = f.contentDocument.querySelector("#extras input[type=range]"), before = look(st).pixels;
+    out.extra = own?.getAttribute("aria-label");
+    change(st, own, "5", "input");
+    out.extraMoved = look(st).pixels.some((v, i) => Math.abs(v - before[i]) > 8);
+
+    // every slider and menu does something in the view it belongs to
+    out.dead = [];
+    const wiggle = async (preset, ids) => {
+      change(st, $("preset"), preset); await s.idle();
+      for (const [id, value] of ids) {
+        const el = $(id), was = el.value, a = look(st).pixels;
+        change(st, el, value, el.type === "range" || el.type === "number" ? "input" : "change");
+        if (!look(st).pixels.some((v, i) => Math.abs(v - a[i]) > 3)) out.dead.push(`${preset}:${id}`);
+        change(st, el, was, el.type === "range" || el.type === "number" ? "input" : "change");
+      }
+    };
+    await wiggle("silk", [["s-film", "0"], ["s-phase", "2"], ["s-frequency", "2"], ["s-tiling", "3"], ["s-normal", "3"], ["s-relief", "0"], ["s-azimuth", "20"], ["s-elevation", "10"], ["s-intensity", "0"], ["s-orbit", "120"], ["s-tilt", "80"], ["s-distance", "90"], ["biome", "volcanic"], ["shape", "2"], ["seed", "7"]]);
+    await wiggle("concrete", [["material", "plate"], ["shape", "1"]]);
+    await wiggle("terrain", [["seed", "9"], ["biome", "martian"], ["s-azimuth", "250"], ["s-orbit", "200"], ["s-tilt", "50"], ["s-normal", "3"]]);
+
+    // keyboard: the canvas orbits and zooms, the divider moves
+    change(st, $("preset"), "silk"); await s.idle();
+    const key = (el, k) => { const e = new win.KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true }); el.dispatchEvent(e); return e.defaultPrevented; };
+    const cam = () => [s.cam.orbit, s.cam.tilt, s.cam.dist], c0 = cam();
+    out.keys = ["ArrowRight", "ArrowUp", "+"].map((k) => { const a = cam(), took = key(s.canvas, k); return took && cam().some((v, i) => v !== a[i]); });
+    key(s.canvas, "Home");
+    out.keys.push(cam().every((v, i) => Math.abs(v - c0[i]) < 1e-9), !key(s.canvas, "Tab"));
+    const w0 = f.contentDocument.querySelector(".source").offsetWidth;
+    key($("split"), "ArrowRight");
+    out.keys.push(f.contentDocument.querySelector(".source").offsetWidth > w0 && $("split").getAttribute("aria-valuenow") === "42");
+
+    // names, roles and text that assistive software reads
+    out.unnamed = [...f.contentDocument.querySelectorAll("input, select, textarea, button, canvas, [role=separator]")].filter((e) => !(e.getAttribute("aria-label") || e.labels?.length || e.textContent.trim())).map((e) => e.outerHTML.slice(0, 80));
+    out.valueText = [...f.contentDocument.querySelectorAll("input[type=range]")].filter((e) => !e.getAttribute("aria-valuetext")).length;
+    out.live = [$("status").getAttribute("role"), $("exported").getAttribute("role")];
+    out.unreachable = [...f.contentDocument.querySelectorAll("input, select, textarea, button, canvas, #split")].filter((e) => e.tabIndex < 0).length;
+
+    // narrow: nothing wider than the window
+    f.width = 375;
+    await sleep(100);
+    out.overflow = f.contentDocument.documentElement.scrollWidth - 375;
+    f.width = 1200;
+
+    out.resources = win.performance.getEntriesByType("resource").map((r) => r.name).filter((n) => !n.startsWith(location.origin) && !n.startsWith("blob:"));
+    return out;
+  },
+
+  /** WebGPU missing, then lost while running: WebGL2 takes over. */
+  async fallback() {
+    const f = document.createElement("iframe");
+    f.width = 700; f.height = 520;
+    f.src = `/viewer/?preset=plate${job.missing ? "" : "&x=1"}`;
+    document.body.replaceChildren(f);
+    if (job.missing) Object.defineProperty(f.contentWindow.Navigator.prototype, "gpu", { value: undefined, configurable: true });
+    await new Promise((r) => { f.onload = r; });
+    const $ = (id) => f.contentDocument.getElementById(id), win = f.contentWindow;
+    await until("the studio", () => win.studio?.live);
+    const first = $("backend").textContent;
+    if (first === "WebGPU") {
+      // Chrome reports destroy() as deliberate, so stand in for the callback a real loss makes
+      const b = win.studio.backend, lost = b.onLost;
+      b.gone = true;
+      lost("test loss");
+      await until("the fallback", () => win.studio.live && win.studio.backend !== b);
+      await win.studio.idle();
+    }
+    win.studio.state.animate = false;
+    return { first, then: $("backend").textContent, status: $("status").textContent, bad: $("status").classList.contains("error"), deviation: look({ s: win.studio }).deviation };
+  },
+
+  /** Frames shown over three seconds with the camera or the surface moving, and the time to draw one. */
+  async fps() {
+    const st = await open("preset=silk", 1440, 900), rates = [];
+    for (const preset of job.presets ?? ["silk", "caustics", "concrete", "plate", "glass", "terrain", "sky"]) {
+      await show(st, preset);
+      st.s.state.animate = true;
+      await sleep(500);
+      const gaps = [];
+      let last = await new Promise((r) => st.win.requestAnimationFrame(r));
+      const start = last;
+      while (last - start < 3000) { const t = await new Promise((r) => st.win.requestAnimationFrame(r)); gaps.push(t - last); last = t; }
+      const size = `${st.s.canvas.width} x ${st.s.canvas.height}`;
+      gaps.sort((a, b) => a - b);
+      st.s.state.animate = false;
+      rates.push({ preset, size, fps: 1000 * gaps.length / (last - start), slow: gaps[Math.floor(0.99 * gaps.length)], ms: await st.s.benchmark(60, 1920, 1080) });
+    }
+    return { backend: st.s.backend.name, gpu: st.$("backend").title, rates };
+  },
+};
+
+try {
+  const answer = await MODES[job.mode]();
+  await send("/answer", JSON.stringify({ ...answer, errors }));
+} catch (e) { await send("/answer", JSON.stringify({ error: `${e.stack ?? e}\n${errors.join("\n")}` })); }
