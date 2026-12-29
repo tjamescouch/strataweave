@@ -73,6 +73,7 @@ PYTHONPATH=src python3 -m unittest discover -s test
 - Typing, errors, rejected shaders, a lost GPU, every slider, keyboard use and control names.
 
 These passed on an Apple M3 Ultra and on Chrome's software adapter (`STRATAWEAVE_SOFTWARE_GPU=1`), which is what CI uses. Only Chrome was tried.
+Where a software adapter hands the page a blank copy of a WebGPU canvas, the pictures are checked in the canvas's own texture; the log says when.
 
 Frame rate on the M3 Ultra in Chrome, every view, both backends: 60 fps at 1714 x 1056, the limit of the display clock. Drawing one frame at
 1920 x 1080 takes 1.0 to 2.7 ms on WebGPU and 1.5 to 4.8 ms on WebGL2. No slower GPU was measured; when one falls short, the page lowers its

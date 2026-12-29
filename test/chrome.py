@@ -11,6 +11,7 @@ import pathlib
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 
@@ -39,12 +40,13 @@ def find() -> str | None:
 
 
 _adapter_flags: list[str] | None = None
+canvas_reaches_page = True   # False where Chrome's software path copies a WebGPU canvas to the page as a blank
 refused: list[str] = []      # why each set of flags was passed over
 
 
 def flags_for(backend: str) -> list[str] | None:
     """Chrome flags that give this backend, or None when a software WebGPU adapter cannot be had."""
-    global _adapter_flags
+    global _adapter_flags, canvas_reaches_page
     if not software():
         return []
     if backend == "webgl2":
@@ -54,12 +56,15 @@ def flags_for(backend: str) -> list[str] | None:
         for flags in SOFTWARE:
             try:
                 got = run({"mode": "probe", "backend": "webgpu"}, ["--no-sandbox", *flags], timeout=90)
-                if got["adapter"]:
-                    _adapter_flags = ["--no-sandbox", *flags]
-                    break
-                refused.append(f"{' '.join(flags)}\n    {got['why']}\n    {got['log']}")
             except (TimeoutError, RuntimeError) as e:
                 refused.append(f"{' '.join(flags)}\n    {e}")
+                continue
+            if got["adapter"] and (got["shows"] or not _adapter_flags):
+                _adapter_flags, canvas_reaches_page = ["--no-sandbox", *flags], got["shows"]
+            if got["adapter"] and got["shows"]:
+                break
+            refused.append(f"{' '.join(flags)}\n    {'the canvas reaches the page blank' if got['adapter'] else got['why']}\n    {got['log']}")
+        print("\n".join(["", "Passed over:", *refused, f"Used for WebGPU: {' '.join(_adapter_flags) or 'nothing'}; the canvas {'reaches' if canvas_reaches_page else 'does not reach'} the page"]), file=sys.stderr)
     return _adapter_flags or None
 
 

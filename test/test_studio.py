@@ -229,6 +229,8 @@ class Browser:
                 self.assertEqual((v["bad"], v["stale"], v["warnings"]), (False, False, ""))
                 self.assertGreater(v["deviation"], 5)          # not a blank picture
                 self.assertTrue(5 < v["mean"] < 245, v["mean"])
+                if self.backend == "webgl2" or chrome.canvas_reaches_page:      # always so on a real GPU
+                    self.assertGreater(v["shown"], 5)
 
     def test_the_shader_has_pythons_heights_normals_and_derivatives(self):
         got = self.answer("views")

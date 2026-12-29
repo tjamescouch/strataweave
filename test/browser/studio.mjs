@@ -35,15 +35,34 @@ async function open(query, w, h) {
 const show = async ({ s }, key) => { s.openPreset(key); await s.idle(); };
 const change = ({ win }, el, value, type = "change") => { if (value !== null) el.value = value; el.dispatchEvent(new win.Event(type, { bubbles: true })); };
 
-/** Mean brightness and how much it varies, from the picture on the canvas. */
-function look({ s }) {
-  const g = Object.assign(document.createElement("canvas"), { width: 96, height: 64 }).getContext("2d", { willReadFrequently: true });
-  s.backend.draw(s.live.program, s.uniforms());
-  g.drawImage(s.canvas, 0, 0, 96, 64);
-  const d = g.getImageData(0, 0, 96, 64).data, y = [];
-  for (let i = 0; i < d.length; i += 4) y.push((d[i] + d[i + 1] + d[i + 2]) / 3);
-  const mean = y.reduce((a, b) => a + b) / y.length;
-  return { mean, deviation: Math.sqrt(y.reduce((a, b) => a + (b - mean) ** 2, 0) / y.length), pixels: [...d].filter((_, i) => i % 4 < 3) };
+/** Mean brightness and how much it varies, from the picture on the canvas. shown is how much it varies as other parts of the page get it. */
+const readable = new WeakSet();
+async function look({ s }) {
+  const { backend, canvas } = s, small = (from) => {
+    const g = Object.assign(document.createElement("canvas"), { width: 96, height: 64 }).getContext("2d", { willReadFrequently: true });
+    g.drawImage(from, 0, 0, 96, 64);
+    const d = g.getImageData(0, 0, 96, 64).data, y = [];
+    for (let i = 0; i < d.length; i += 4) y.push((d[i] + d[i + 1] + d[i + 2]) / 3);
+    const mean = y.reduce((a, b) => a + b) / y.length;
+    return { mean, deviation: Math.sqrt(y.reduce((a, b) => a + (b - mean) ** 2, 0) / y.length), pixels: [...d].filter((_, i) => i % 4 < 3) };
+  };
+  backend.draw(s.live.program, s.uniforms());
+  const page = small(canvas);
+  if (backend.name !== "WebGPU") return { ...page, shown: page.deviation };
+  // Some software adapters draw the canvas and then hand the page a blank copy, so the picture is read from the canvas's own texture
+  const { device, context, format } = backend, { width, height } = canvas, pitch = Math.ceil(width / 64) * 256;
+  if (!readable.has(context)) { context.configure({ device, format, alphaMode: "opaque", usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC }); readable.add(context); }
+  const buffer = device.createBuffer({ size: pitch * height, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ }), enc = device.createCommandEncoder();
+  backend.draw(s.live.program, s.uniforms());
+  enc.copyTextureToBuffer({ texture: context.getCurrentTexture() }, { buffer, bytesPerRow: pitch }, [width, height]);
+  device.queue.submit([enc.finish()]);
+  await buffer.mapAsync(GPUMapMode.READ);
+  const from = new Uint8Array(buffer.getMappedRange()), image = new ImageData(width, height), [r, b] = format.startsWith("bgra") ? [2, 0] : [0, 2];
+  for (let y = 0, o = 0; y < height; y++) for (let x = 0, k = y * pitch; x < width; x++, k += 4, o += 4) image.data.set([from[k + r], from[k + 1], from[k + b], 255], o);
+  buffer.destroy();
+  const whole = Object.assign(document.createElement("canvas"), { width, height });
+  whole.getContext("2d").putImageData(image, 0, 0);
+  return { ...small(whole), shown: page.deviation };
 }
 
 /** The raw values the shader computes: map 1 is (normal, height), map 2 is (h, dh/du, dh/dv, laplacian). */
@@ -58,7 +77,7 @@ async function raw({ s }, name, map, size) {
 const MODES = {
   /** Whether this browser's WebGPU can do the work: some adapters are offered and then die at their first drawing or readback. */
   async probe() {
-    let step = "opening the page";
+    let step = "opening the page", shows = true;
     try {
       const st = await open("preset=plate", 300, 300), { backend } = st.s;
       if (backend.name !== "WebGPU") return { adapter: false, why: st.$("backend").textContent };
@@ -70,13 +89,14 @@ const MODES = {
         await backend.finish();
         if (backend.gone) break;
         step = `reading the picture of ${key}`;
-        look(st);
-        await backend.finish();
+        const seen = await look(st);
+        if (seen.deviation < 1) return { adapter: false, why: `${key} is drawn blank` };
+        shows &&= seen.shown > 1;
         if (backend.gone) break;
         step = `exporting ${key}`;
         await st.s.makeMap("normal", "png", 256);
       }
-      return { adapter: st.s.backend === backend && !backend.gone, why: `lost while ${step}: ${st.$("backend").textContent}` };
+      return { adapter: st.s.backend === backend && !backend.gone, shows, why: `lost while ${step}: ${st.$("backend").textContent}` };
     } catch (e) { return { adapter: false, why: `failed while ${step}: ${e.message}` }; }
   },
 
@@ -97,7 +117,7 @@ const MODES = {
     const st = await open("preset=silk", 700, 520), out = { backend: st.s.backend.name, gpu: st.$("backend").title, views: {}, raw: [] };
     for (const key of Object.keys(PRESETS)) {
       await show(st, key);
-      const { pixels, ...seen } = look(st);
+      const { pixels, ...seen } = await look(st);
       out.views[key] = { ...seen, status: st.$("status").textContent, bad: st.$("status").classList.contains("error"), stale: !st.$("stale").hidden, warnings: st.$("diagnostics").textContent };
       if (key !== "file" && key !== "sky") for (const map of [1, 2]) out.raw.push({ preset: key, ...await raw(st, `${key}-${map}`, map, 32) });
     }
@@ -161,12 +181,12 @@ const MODES = {
     const now = () => ({ status: $("status").textContent, error: $("status").classList.contains("error"), stale: !$("stale").hidden, list: $("diagnostics").innerText.trim(), invalid: area.getAttribute("aria-invalid"), code: s.live.linked.wgsl.length, height: s.live.height });
     const type = (text) => { area.value = text; area.dispatchEvent(new win.Event("input", { bubbles: true })); };
     out.steps.start = now();
-    const first = look(st).pixels, source = area.value;
+    const first = (await look(st)).pixels, source = area.value;
     type(source.replace("0.34 *", "0.9 *"));
     out.steps.typing = now();
     await s.idle();
     out.steps.edited = now();
-    out.changed = look(st).pixels.filter((v, i) => Math.abs(v - first[i]) > 4).length;
+    out.changed = (await look(st)).pixels.filter((v, i) => Math.abs(v - first[i]) > 4).length;
     // an edit keeps the camera
     s.canvas.dispatchEvent(new win.KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
     const held = [s.cam.orbit, s.cam.tilt, s.cam.dist].join();
@@ -179,7 +199,7 @@ const MODES = {
     type(source.replace("0.34 *", "0.7 *"));
     await s.idle();
     out.steps.refused = now();
-    out.keptRefused = s.live.program === live && look(st).deviation > 1;
+    out.keptRefused = s.live.program === live && (await look(st)).deviation > 1;
     s.backend.build = build;
     s.recompile();
     await s.idle();
@@ -188,7 +208,7 @@ const MODES = {
     type("h(u, v) = 0.3 * sin(u");
     await s.idle();
     out.steps.broken = now();
-    out.kept = s.live.program === good && look(st).deviation > 1;
+    out.kept = s.live.program === good && (await look(st)).deviation > 1;
     $("diagnostics").querySelector("button").click();
     out.reveal = [f.contentDocument.activeElement === area, area.selectionStart];
     // many edits at once: only the last counts
@@ -213,19 +233,19 @@ const MODES = {
     out.remembered = area.value.includes("0.5 * ripple");
 
     // a parameter of the user's own gets a slider that changes the picture
-    const own = f.contentDocument.querySelector("#extras input[type=range]"), before = look(st).pixels;
+    const own = f.contentDocument.querySelector("#extras input[type=range]"), before = (await look(st)).pixels;
     out.extra = own?.getAttribute("aria-label");
     change(st, own, "5", "input");
-    out.extraMoved = look(st).pixels.some((v, i) => Math.abs(v - before[i]) > 8);
+    out.extraMoved = (await look(st)).pixels.some((v, i) => Math.abs(v - before[i]) > 8);
 
     // every slider and menu does something in the view it belongs to
     out.dead = [];
     const wiggle = async (preset, ids) => {
       change(st, $("preset"), preset); await s.idle();
       for (const [id, value] of ids) {
-        const el = $(id), was = el.value, a = look(st).pixels;
+        const el = $(id), was = el.value, a = (await look(st)).pixels;
         change(st, el, value, el.type === "range" || el.type === "number" ? "input" : "change");
-        if (!look(st).pixels.some((v, i) => Math.abs(v - a[i]) > 3)) out.dead.push(`${preset}:${id}`);
+        if (!(await look(st)).pixels.some((v, i) => Math.abs(v - a[i]) > 3)) out.dead.push(`${preset}:${id}`);
         change(st, el, was, el.type === "range" || el.type === "number" ? "input" : "change");
       }
     };
@@ -280,7 +300,7 @@ const MODES = {
       await win.studio.idle();
     }
     win.studio.state.animate = false;
-    return { first, then: $("backend").textContent, status: $("status").textContent, bad: $("status").classList.contains("error"), deviation: look({ s: win.studio }).deviation };
+    return { first, then: $("backend").textContent, status: $("status").textContent, bad: $("status").classList.contains("error"), deviation: (await look({ s: win.studio })).deviation };
   },
 
   /** Frames shown over three seconds with the camera or the surface moving, and the time to draw one. */
