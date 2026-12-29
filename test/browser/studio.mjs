@@ -58,14 +58,26 @@ async function raw({ s }, name, map, size) {
 const MODES = {
   /** Whether this browser's WebGPU can do the work: some adapters are offered and then die at their first drawing or readback. */
   async probe() {
-    const st = await open("preset=plate", 300, 300);
-    if (st.s.backend.name !== "WebGPU") return { adapter: false, why: st.$("backend").textContent };
-    for (const key of ["plate", "terrain", "silk"]) {
-      await show(st, key);
-      look(st);
-      await st.s.makeMap("normal", "png", 256);
-    }
-    return { adapter: st.s.backend.name === "WebGPU" && !st.s.backend.gone, why: st.$("backend").textContent };
+    let step = "opening the page";
+    try {
+      const st = await open("preset=plate", 300, 300), { backend } = st.s;
+      if (backend.name !== "WebGPU") return { adapter: false, why: st.$("backend").textContent };
+      for (const key of ["plate", "terrain", "silk"]) {
+        step = `compiling ${key}`;
+        await show(st, key);
+        step = `drawing ${key}`;
+        backend.draw(st.s.live.program, st.s.uniforms());
+        await backend.finish();
+        if (backend.gone) break;
+        step = `reading the picture of ${key}`;
+        look(st);
+        await backend.finish();
+        if (backend.gone) break;
+        step = `exporting ${key}`;
+        await st.s.makeMap("normal", "png", 256);
+      }
+      return { adapter: st.s.backend === backend && !backend.gone, why: `lost while ${step}: ${st.$("backend").textContent}` };
+    } catch (e) { return { adapter: false, why: `failed while ${step}: ${e.message}` }; }
   },
 
   /** A machine that needs over a second for each picture still sees it move, and is given fewer pixels. */

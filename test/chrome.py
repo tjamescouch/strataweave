@@ -8,6 +8,7 @@ import http.server
 import json
 import os
 import pathlib
+import re
 import shutil
 import subprocess
 import tempfile
@@ -21,6 +22,9 @@ SOFTWARE = [
     ["--use-webgpu-adapter=swiftshader", "--enable-features=Vulkan", "--use-vulkan=swiftshader", "--disable-vulkan-surface"],
     ["--use-webgpu-adapter=swiftshader", "--use-angle=swiftshader", "--enable-unsafe-swiftshader"],
     ["--enable-features=Vulkan", "--use-angle=vulkan", "--disable-vulkan-surface", "--ignore-gpu-blocklist"],
+    ["--use-webgpu-adapter=swiftshader", "--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--enable-features=Vulkan", "--use-vulkan=swiftshader", "--disable-vulkan-surface", "--ignore-gpu-blocklist"],
+    ["--use-webgpu-adapter=swiftshader", "--use-angle=vulkan", "--enable-features=Vulkan", "--disable-vulkan-surface", "--ignore-gpu-blocklist"],
+    ["--use-webgpu-adapter=swiftshader", "--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--disable-gpu-compositing"],
 ]
 SOFTWARE_GL = ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"]
 
@@ -53,9 +57,9 @@ def flags_for(backend: str) -> list[str] | None:
                 if got["adapter"]:
                     _adapter_flags = ["--no-sandbox", *flags]
                     break
-                refused.append(got["why"])
+                refused.append(f"{' '.join(flags)}\n    {got['why']}\n    {got['log']}")
             except (TimeoutError, RuntimeError) as e:
-                refused.append(str(e).strip())
+                refused.append(f"{' '.join(flags)}\n    {e}")
     return _adapter_flags or None
 
 
@@ -95,9 +99,9 @@ def run(job: dict, extra: list[str] = [], timeout: float = 300) -> dict:
 
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    flags = ["--headless=new", "--no-first-run", "--no-default-browser-check", "--disable-background-timer-throttling", "--enable-unsafe-webgpu", "--hide-scrollbars", "--window-size=1600,1100", *extra]
-    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as home:
-        chrome = subprocess.Popen([find(), *flags, f"--user-data-dir={home}", f"http://127.0.0.1:{server.server_port}/test/browser/studio.html"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    flags = ["--headless=new", "--no-first-run", "--no-default-browser-check", "--disable-background-timer-throttling", "--enable-unsafe-webgpu", "--hide-scrollbars", "--window-size=1600,1100", "--enable-logging=stderr", *extra]
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as home, tempfile.TemporaryFile("w+", errors="replace") as said:
+        chrome = subprocess.Popen([find(), *flags, f"--user-data-dir={home}", f"http://127.0.0.1:{server.server_port}/test/browser/studio.html"], stdout=subprocess.DEVNULL, stderr=said)
         try:
             if not done.wait(timeout):
                 raise TimeoutError(f"Chrome did not answer within {timeout} s")
@@ -106,9 +110,11 @@ def run(job: dict, extra: list[str] = [], timeout: float = 300) -> dict:
             chrome.wait(20)
             server.shutdown()
             server.server_close()
+        said.seek(0)
+        log = "\n    ".join([line.strip()[:300] for line in said if re.search("gpu|vulkan|dawn|angle|swiftshader|FATAL|signal", line, re.I) and "CONSOLE" not in line][-12:])
     if "error" in answer:
         raise RuntimeError(answer["error"])
-    return {**answer, "files": files, "paths": paths}
+    return {**answer, "log": log, "files": files, "paths": paths}
 
 
 if __name__ == "__main__":

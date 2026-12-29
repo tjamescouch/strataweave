@@ -208,7 +208,7 @@ class Browser:
     def setUpClass(cls):
         need(chrome.find(), "Chrome")
         cls.flags, cls.answers = chrome.flags_for(cls.backend), {}
-        need(cls.flags is not None, "a software WebGPU adapter that works (" + "; ".join(chrome.refused) + ")")
+        need(cls.flags is not None, "a software WebGPU adapter that works:\n" + "\n".join(chrome.refused) + "\nso it")
 
     def answer(self, mode, **more):
         key = (mode, *more.items())
