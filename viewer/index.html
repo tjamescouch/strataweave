@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>StrataWeave studio</title>
+<meta name="description" content="Write a surface in Selection Calculus and see it lit by its exact derivatives, in the browser.">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="style.css">
+<script type="module" src="app.mjs"></script>
+</head>
+<body>
+<header>
+  <h1>StrataWeave</h1>
+  <label>Preset <select id="preset"></select></label>
+  <button type="button" id="reset">Restore preset</button>
+  <fieldset class="segments" id="view"><legend class="sr">View</legend>
+    <label><input type="radio" name="view" value="silk"><span>Silk</span></label>
+    <label><input type="radio" name="view" value="weave"><span>Weave</span></label>
+    <label><input type="radio" name="view" value="caustics"><span>Caustics</span></label>
+    <label><input type="radio" name="view" value="terrain"><span>Terrain</span></label>
+  </fieldset>
+  <label>Surface <select id="height" aria-label="Function shown as the surface"></select></label>
+</header>
+<main>
+  <section class="source" aria-label="Source">
+    <div class="editor">
+      <div class="gutter" aria-hidden="true"><pre></pre></div>
+      <div class="text">
+        <pre id="back" aria-hidden="true"></pre>
+        <textarea id="source" wrap="off" spellcheck="false" autocomplete="off" autocapitalize="off" aria-label="Selection Calculus source" aria-describedby="status diagnostics"></textarea>
+      </div>
+    </div>
+    <p id="status" role="status" aria-live="polite">Starting</p>
+    <ul id="diagnostics" aria-label="Diagnostics" hidden></ul>
+    <details id="generated">
+      <summary>Generated code</summary>
+      <p><label>Target <select id="target"><option value="webgpu_wgsl">WebGPU WGSL</option><option value="webgl2_glsl">WebGL2 GLSL</option><option value="javascript_esm">JavaScript module</option></select></label>
+      <button type="button" id="save-code">Download</button></p>
+      <pre id="code" tabindex="0" aria-label="Generated code"></pre>
+    </details>
+  </section>
+  <div id="split" role="separator" tabindex="0" aria-orientation="vertical" aria-label="Editor width" aria-valuemin="20" aria-valuemax="70" aria-valuenow="40"></div>
+  <section class="stage" aria-label="Preview">
+    <div class="viewport" id="viewport">
+      <canvas id="canvas" tabindex="0" role="application" aria-label="3D preview. Arrow keys orbit, plus and minus zoom, Home resets the camera."></canvas>
+      <p id="stale" hidden>Showing the last version that compiled</p>
+      <p id="hud"><span id="backend">Starting</span> <span id="rate"></span></p>
+    </div>
+    <form class="controls" id="controls" onsubmit="return false">
+      <fieldset><legend>Material</legend>
+        <label>Biome palette <select id="biome"></select></label>
+        <label>Architectural surface <select id="material"></select></label>
+        <label>Shape <select id="shape"><option value="0">Sheet</option><option value="1">Column</option><option value="2">Torus</option></select></label>
+        <div data-slider="film"></div>
+      </fieldset>
+      <fieldset><legend>Surface</legend>
+        <label>Seed <input id="seed" type="number" min="0" max="99999" step="1"></label>
+        <div data-slider="phase"></div><div data-slider="frequency"></div><div data-slider="tiling"></div><div data-slider="normal"></div><div data-slider="relief"></div>
+      </fieldset>
+      <fieldset id="extras" hidden><legend>Parameters</legend></fieldset>
+      <fieldset><legend>Light</legend>
+        <div data-slider="azimuth"></div><div data-slider="elevation"></div><div data-slider="intensity"></div>
+      </fieldset>
+      <fieldset><legend>Camera</legend>
+        <div data-slider="orbit"></div><div data-slider="tilt"></div><div data-slider="distance"></div>
+        <p><label class="check"><input type="checkbox" id="animate"> Animate</label> <button type="button" id="home">Reset camera</button></p>
+      </fieldset>
+      <fieldset><legend>Export maps</legend>
+        <label>Size <select id="size"><option value="256">256 px</option><option value="512">512 px</option><option value="1024" selected>1024 px</option><option value="2048">2048 px</option><option value="4096">4096 px</option></select></label>
+        <label>Format <select id="format"><option value="png">PNG, 8-bit RGBA</option><option value="exr">EXR, 32-bit float</option></select></label>
+        <p id="maps"><label class="check"><input type="checkbox" value="albedo" checked> Albedo</label> <label class="check"><input type="checkbox" value="height" checked> Height</label> <label class="check"><input type="checkbox" value="normal" checked> Normal</label></p>
+        <button type="button" id="export" class="primary">Export</button>
+        <p id="exported" role="status" aria-live="polite"></p>
+      </fieldset>
+    </form>
+  </section>
+</main>
+<noscript>The studio runs in your browser and needs JavaScript.</noscript>
+</body>
+</html>

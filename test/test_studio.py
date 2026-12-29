@@ -1,0 +1,378 @@
+"""The browser studio in viewer/: its compiler against the Python one and finite differences, its shaders and exports in a real Chrome.
+
+STRATAWEAVE_SOFTWARE_GPU=1 draws on the processor. STRATAWEAVE_REQUIRE_BROWSER=1 fails, where these tests would otherwise skip, when node,
+Chrome, OpenCV or a WebGPU adapter is missing.
+"""
+import dataclasses
+import json
+import math
+import os
+import pathlib
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+import warnings
+
+import numpy as np
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import chrome  # noqa: E402
+from strataweave import (  # noqa: E402
+    BIOMES, BUILDING_SURFACES, DEFAULT_FABRIC, WORLD_FABRIC_SEL_PATH, CompiledSelFabric, sel,
+    synthesize_building_surface, synthesize_tileable_textures,
+)
+
+os.environ["OPENCV_IO_ENABLE_OPENEXR"] = "1"
+try:
+    import cv2
+except ImportError:
+    cv2 = None
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+WORLD = WORLD_FABRIC_SEL_PATH.read_text(encoding="utf-8")
+REQUIRED = bool(os.environ.get("STRATAWEAVE_REQUIRE_BROWSER"))
+
+
+def need(have, what):
+    if not have:
+        if REQUIRED:
+            raise RuntimeError(f"{what} is missing")
+        raise unittest.SkipTest(f"{what} is missing")
+
+
+def node(**job):
+    need(shutil.which("node"), "node")
+    out = subprocess.run(["node", str(ROOT / "test/browser/compile.mjs")], input=json.dumps(job), capture_output=True, text=True, timeout=120)
+    if out.returncode:
+        raise RuntimeError(out.stderr)
+    return json.loads(out.stdout)
+
+
+def tree(e):
+    if isinstance(e, (tuple, list)):
+        return [tree(x) for x in e]
+    if dataclasses.is_dataclass(e):
+        return {"t": type(e).__name__, **{f.name: tree(getattr(e, f.name)) for f in dataclasses.fields(e)}}
+    return e
+
+
+def samples(params, n=200, seed=5):
+    """Arguments inside the range each parameter has in use."""
+    rng, out = np.random.default_rng(seed), []
+    for p in params:
+        lo, hi = {"x": (-1300, 1300), "z": (-1300, 1300), "seed": (0, 99), "phase": (0, 40), "phi": (-1.5, 1.5), "elev": (0, 1), "bump_t": (0, 1), "height_t": (0, 1), "sharp": (1, 60),
+                  "sa": (1, 60), "sb": (1, 60), "c2": (1, 9), "time": (0, 60)}.get(p, (0, 1) if p.endswith("_c") else (0.1, 2 * math.pi))
+        out.append(rng.uniform(lo, hi, n))
+    return out
+
+
+def python_fabric(source):
+    with tempfile.TemporaryDirectory() as d:
+        path = pathlib.Path(d) / "f.sel"
+        path.write_text(source, encoding="utf-8")
+        return CompiledSelFabric(path)
+
+
+EXPRESSIONS = """a + b * c - d / e | a - b - c | a / b / c | a ^ b ^ c | -a ^ 2 | -a * b | a * -b | 2 ^ -3 | 10^-3 * x | f(x, y) | f (x) | f -x | f - x | f-x | W x + b | 2 W x
+(a, b) | (a) | [1, 2, 3] | [[1, 2], [3, 4]] | ||x|| | ||x||_1 | ||W x - y||^2 | x' | f(x)' | u[i, j] | u[1..N-1, :] | '[x] f(x) | '[x] a + b | -('[v] g(u, v)) | ('[u] ('[u] g(u, v))) + ('[v] ('[v] g(u, v)))
++[i] x[i] | *[i: 1..n] a[i] | @[x] f(x) | @+[x] f(x) st x > 0, x < 1 | _[x] f(x) | ^[x] f(x) | %[x; t] f(x) | int[t: 0..10] g(t) | all[i] y[i] > 0 | any[i] y[i] > 0 and z | E[x] f(x) | \\x. x + 1 | \\x y. x * y | a = b | a != b | a <= b and c >= d or not e
+a >> b | a & b | a . b | ?w * x | 1e-3 + 2.5E+4 | .5 | 3. | @ f | "text" | a ** 2 | 0..10 | x_1 + y_2 | {a}
+a + | * a | (a | a) | [1, 2 | '[x | f(,) | a = b = c | '[] f | a $ b | 1.2.3 | +[] x | || x""".replace("\n", " | ").split(" | ")
+
+PROGRAMS = {
+    "powers": "f(x, y) = (x - 3.0)^3 * y^2 + (x * y)^2 / (1.0 + y^2)\nd(x, y) = '[x] f(x, y)\ne(x, y) = '[y] f(x, y)",
+    "chain": "w(x, y) = sin(x * y) + exp(0.3 * cos(x))\nf(x, y) = sqrt(2.0 + w(x, y)) / (1.5 + cos(y))\nd(x, y) = '[x] f(x, y)\ne(x, y) = '[y] f(x, y)",
+    "second": "f(x, y) = exp(sin(x) * cos(2.0 * y)) * x\nd(x, y) = '[x] ('[y] f(x, y))\ne(x, y) = '[y] ('[y] f(x, y))",
+    "constants": "k = 2.5\nn = -1.25\nf(x, y) = k * sin(n * x) - -y * k\nd(x, y) = '[x] f(x, y)\ne(x, y) = '[y] f(x, y)",
+}
+
+
+class TestBrowserCompiler(unittest.TestCase):
+    """viewer/sel.mjs and compiler.mjs, run by node."""
+
+    def test_parses_as_the_python_parser_does(self):
+        sources = [WORLD, *PROGRAMS.values(), *(f"r = {e}" for e in EXPRESSIONS), *EXPRESSIONS, "f(x) = g(x) where g(x) = x^2", "u[i] = i + 1", "a = 1 -- note\n\n-- alone\nb = 2",
+                   "f(x) =\n  x\n  + 1\ng(x) = 2"]
+        refused = 0
+        for src, got in zip(sources, node(kind="parse", sources=sources), strict=True):
+            with self.subTest(source=src[:60]), warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                try:
+                    want = tree(sel.parse(src))
+                except Exception as e:                      # the lexer and the parser raise classes of their own
+                    refused += 1
+                    self.assertIn("error", got, f"Python refuses this: {e}")
+                    continue
+                self.assertNotIn("error", got)
+                self.assertEqual(got["ast"], json.loads(json.dumps(want)))
+        self.assertGreater(refused, 8)
+
+    def test_every_function_of_the_world_fabric_has_pythons_values(self):
+        fns = DEFAULT_FABRIC.expanded_fns
+        calls = [[n, [a.tolist() for a in samples(ps)]] for n, (ps, _) in fns.items()]
+        for kind in ("evaluate", "module"):                 # evaluated here, and as the JavaScript module the page offers
+            got = node(kind=kind, source=WORLD, calls=calls)
+            self.assertEqual([n.removeprefix("sel_") for n in sorted(got["names"], key=lambda n: n.removeprefix("sel_"))], sorted(fns))
+            for (n, args), values in zip(calls, got["values"], strict=True):
+                with self.subTest(function=n, kind=kind):
+                    want = np.broadcast_to(DEFAULT_FABRIC.call(n, *map(np.array, args)), 200)
+                    # Python writes constants to 8 digits, and its values move by that much
+                    np.testing.assert_allclose(np.array(values, float), want, rtol=2e-6, atol=2e-6 * max(1.0, float(np.abs(want).max())))
+
+    def test_programs_have_pythons_values_and_derivatives(self):
+        args = samples(["u", "v"])
+        for key, src in PROGRAMS.items():
+            py, got = python_fabric(src), node(kind="evaluate", source=src, calls=[[n, [a.tolist() for a in args]] for n in "fde"])
+            self.assertEqual(got["errors"], [])
+            for n, values in zip("fde", got["values"]):
+                with self.subTest(program=key, function=n):
+                    np.testing.assert_allclose(values, py.call(n, *args), rtol=1e-9, atol=1e-9)
+
+    def test_derivatives_match_finite_differences(self):
+        """Each declared gradient of the file, and expressions the Python compiler cannot take, against central differences."""
+        pairs = [("terrain_seeded", "terrain_dx", 0), ("terrain_seeded", "terrain_dz", 1), ("fbm_weave", "bump_du", 0), ("fbm_weave", "bump_dv", 1), ("silk_manifold", "silk_du", 0), ("silk_manifold", "silk_dv", 1),
+                 ("caustic_psi", "caustic_curl_y", 0), *((f"{k}_height", f"{k}_{d}", i) for k in BUILDING_SURFACES for i, d in enumerate(("du", "dv")))]
+        more = """f(u, v) = (sin(u) - 0.5)^5 * v^-2 + 2.0^3 * cos(u * v)
+f_du(u, v) = '[u] f(u, v)
+f_dv(u, v) = '[v] f(u, v)
+g(u, v) = f(v, 2.0 * u + 1.0)
+g_du(u, v) = '[u] g(u, v)
+g_dv(u, v) = '[v] g(u, v)
+s(u, v) = f_du(v, u + v)
+s_du(u, v) = '[u] s(u, v)
+s_dv(u, v) = '[v] s(u, v)"""
+        pairs += [(f, f"{f}_{d}", i) for f in "fgs" for i, d in enumerate(("du", "dv"))]
+        calls, eps, params = [], [], {n: p for n, (p, _) in DEFAULT_FABRIC.expanded_fns.items()}
+        for f, d, i in pairs:
+            args = samples(params.get(f, ["u", "v"]), 120)
+            h = 1e-2 if f == "terrain_seeded" else 1e-5
+            eps.append(h)
+            for k in (2, 1, -1, -2):                                 # fourth order
+                calls.append([f, [(a + k * h * (j == i)).tolist() for j, a in enumerate(args)]])
+            calls.append([d, [a.tolist() for a in args]])
+        got = node(kind="evaluate", source=WORLD + "\n" + more, calls=calls)
+        self.assertEqual(got["errors"], [])
+        for k, (f, d, _) in enumerate(pairs):
+            with self.subTest(derivative=d):
+                p2, p1, m1, m2, exact = (np.array(v, float) for v in got["values"][5 * k:5 * k + 5])
+                np.testing.assert_allclose(exact, (8 * (p1 - m1) - (p2 - m2)) / (12 * eps[k]), atol=1e-6 * max(1.0, float(np.abs(exact).max())), rtol=1e-6)
+
+    def test_errors_say_where_and_why(self):
+        cases = {
+            "h(u, v) = sin(u) *": ("expected an expression", 1), "h(u, v) = 2 * w": ("'w' is not defined", 1), "h(u, v) = tan(u)": ("'tan' is not defined", 1), "a = 1\nh(u, v) = h(v, u)": ("in terms of itself", 2),
+            "h(u, v) = sin(u, v)": ("takes 1 argument", 1), "h(u, v) = '[w] u": ("cannot differentiate by 'w'", 1), "h(u, v) = 1.0 / 0.0": ("division by zero", 1), "h(u, v) = u\nh(u, v) = v": ("defined twice", 2),
+            "h(u, v) = +[i] u": ("cannot lower the binder", 1), "h(u, v) = 2 u": ("not lowered", 1), "h(u, u) = u": ("listed twice", 1),
+        }
+        for (src, (text, line)), got in zip(cases.items(), node(kind="diagnose", sources=list(cases)), strict=True):
+            with self.subTest(source=src):
+                self.assertTrue(any(text in e["message"] and e["line"] == line for e in got["errors"]), got)
+
+    def test_a_false_gradient_is_reported_and_parameters_become_sliders(self):
+        got = node(kind="link", source="h(u, v, k, phase) = k * u * v + phase\nh_du(u, v, k, phase) = k * u\nh_dv(u, v, k, phase) = k * u", stock=WORLD, view="weave", height="h")
+        self.assertEqual([w["line"] for w in got["warnings"]], [2])
+        self.assertEqual(got["extras"], ["k"])
+
+    def test_palettes_and_presets(self):
+        got = node(kind="data", source=WORLD)
+        text = json.dumps(got["biomes"])
+        self.assertEqual(list(got["biomes"]), list(BIOMES))
+        for k, p in BIOMES.items():
+            b = got["biomes"][k]
+            self.assertEqual([b[n] for n in ("label", "zenith", "horizon", "sea", "low", "mid", "high", "peak", "cloud", "aurora")],
+                             [p.label, *map(list, (p.sky_zenith, p.sky_horizon, p.sea_deep, p.lowland, p.midland, p.highland, p.peak)), p.cloud_cover, p.aurora], text)
+        self.assertEqual(list(got["surfaces"]), list(BUILDING_SURFACES))
+        for k, p in BUILDING_SURFACES.items():
+            s = got["surfaces"][k]
+            self.assertEqual([s["label"], s["dark"], s["light"], s["tile"], s.get("rust")], [p.label, list(p.dark), list(p.light), p.tile_m, list(p.rust) if p.rust else None])
+        for k, p in got["presets"].items():
+            with self.subTest(preset=k):
+                self.assertEqual((p["errors"], p["warnings"]), ([], []))
+                for code in p["shaders"]:                 # normals come from the formulas alone
+                    self.assertNotRegex(code, r"dFd[xy]|dpd[xy]|fwidth")
+
+    def test_the_page_asks_for_nothing_outside_the_repository(self):
+        for f in (ROOT / "viewer").iterdir():
+            with self.subTest(file=f.name):
+                self.assertNotRegex(f.read_text(encoding="utf-8").replace("http://www.w3.org/2000/svg", ""), r"https?://")
+        self.assertEqual((ROOT / "viewer/world_fabric.sel").read_text(encoding="utf-8"), WORLD)
+
+
+class Browser:
+    """What the page does on one backend. Each mode of test/browser/studio.mjs runs once, when a test first asks for it."""
+    backend = ""
+
+    @classmethod
+    def setUpClass(cls):
+        need(chrome.find(), "Chrome")
+        cls.flags, cls.answers = chrome.flags_for(cls.backend), {}
+        need(cls.flags is not None, "a software WebGPU adapter that works:\n" + "\n".join(chrome.refused) + "\nso it")
+
+    def answer(self, mode, **more):
+        key = (mode, *more.items())
+        if key not in self.answers:
+            got = self.answers[key] = chrome.run({"mode": mode, "backend": self.backend, **more}, self.flags, timeout=600)
+            self.assertEqual(got["errors"], [])
+        return self.answers[key]
+
+    def test_every_view_compiles_and_draws(self):
+        got = self.answer("views")
+        self.assertEqual(got["backend"], {"webgpu": "WebGPU", "webgl2": "WebGL2"}[self.backend])
+        self.assertEqual(got["module"], [])
+        self.assertEqual(len(got["views"]), 12)
+        self.assertRegex(got["rate"][0], r"^\d+ × \d+, [\d.]+ fps, [\d.]+ ms$")
+        for key, v in got["views"].items():
+            with self.subTest(view=key):
+                self.assertRegex(v["status"], "^Compiled ")
+                self.assertEqual((v["bad"], v["stale"], v["warnings"]), (False, False, ""))
+                self.assertGreater(v["deviation"], 5)          # not a blank picture
+                self.assertTrue(5 < v["mean"] < 245, v["mean"])
+                if self.backend == "webgl2" or chrome.canvas_reaches_page:      # always so on a real GPU
+                    self.assertGreater(v["shown"], 5)
+
+    def test_the_shader_has_pythons_heights_normals_and_derivatives(self):
+        got = self.answer("views")
+        slopes = {"fbm_weave": ("bump_du", "bump_dv"), "silk_manifold": ("silk_du", "silk_dv"), "terrain_seeded": ("terrain_dx", "terrain_dz"), "caustic_psi": ("caustic_curl_y", "caustic_curl_x"),
+                  **{f"{k}_height": (f"{k}_du", f"{k}_dv") for k in BUILDING_SURFACES}}
+        seen = set()
+        for r in got["raw"]:
+            if r["height"] not in slopes:
+                continue                                       # the user's own surface: no Python for it
+            seen.add(r["height"])
+            n, (x0, y0, w, h) = r["size"], r["domain"]
+            a, b = np.meshgrid(x0 + w * np.arange(n) / n, y0 + h * np.arange(n) / n, indexing="xy")
+            rest = [{"phase": r["anim"][0], "seed": r["anim"][1], "time": r["anim"][2], **r["extras"]}[p] for p in DEFAULT_FABRIC.expanded_fns[r["height"]][0][2:]]
+            call = lambda f: np.broadcast_to(DEFAULT_FABRIC.call(f, a, b, *rest), a.shape)  # noqa: E731
+            z, du, dv = call(r["height"]), *(call(f) for f in slopes[r["height"]])
+            if r["height"] == "caustic_psi":
+                dv = -dv
+            data = np.frombuffer(got["files"][r["name"]], "<f4").reshape(n, n, 4).astype(float)
+            with self.subTest(surface=r["height"], map=r["map"]):
+                if r["map"] == 2:
+                    lap = call("caustic_laplacian") if r["height"] == "caustic_psi" else np.zeros_like(z)
+                    # 32-bit angles: where 6u = 6 pi it is off by up to 1e-6, and the slope of a seam of sharpness 700 by thousands of times that
+                    for c, want in enumerate((z, du, dv, lap)):
+                        np.testing.assert_allclose(data[..., c], want, atol=max(2e-3 if c else 2e-4, 2e-4 * float(np.abs(want).max())), rtol=0)
+                else:
+                    want = np.stack([-du * r["scale"], -dv * r["scale"], np.ones_like(z)], -1)
+                    want /= np.linalg.norm(want, axis=-1, keepdims=True)
+                    np.testing.assert_allclose(data[..., :3], want, atol=1e-3, rtol=0)
+                    np.testing.assert_allclose(np.linalg.norm(data[..., :3], axis=-1), 1.0, atol=1e-5)
+                    self.assertGreater(data[..., 2].min(), 0)
+        self.assertEqual(seen, set(slopes))
+
+    def decode(self, got, name):
+        need(cv2, "OpenCV")
+        img = cv2.imdecode(np.frombuffer(got["files"][name], np.uint8), cv2.IMREAD_UNCHANGED)
+        self.assertIsNotNone(img, name)
+        return cv2.cvtColor(img, cv2.COLOR_BGRA2RGBA if img.shape[-1] == 4 else cv2.COLOR_BGR2RGB) if img.ndim == 3 else img
+
+    def test_exported_files_read_back_as_pythons_maps(self):
+        got = self.answer("exports", large=not chrome.software())
+        for key, seed in (("strata", 42), ("concrete", 11), ("corrugated", 42), ("glass", 42)):
+            albedo, height, normals = synthesize_tileable_textures("desert", 256, seed) if key == "strata" else synthesize_building_surface(key, 256, seed)
+            with self.subTest(surface=key):
+                png = {m: self.decode(got, f"{key}-{m}.png") for m in ("albedo", "height", "normal")}
+                exr = {m: self.decode(got, f"{key}-{m}.exr") for m in ("albedo", "height", "normal")}
+                for m in png:
+                    self.assertEqual((png[m].shape, png[m].dtype, exr[m].dtype), ((256, 256, 4), np.uint8, np.float32))
+                    self.assertTrue((png[m][..., 3] == 255).all() and np.isfinite(exr[m]).all())
+                # Python cuts to 8 bits where the page rounds, so one step apart is the same colour
+                self.assertLessEqual(np.abs(png["albedo"][..., :3].astype(int) - albedo.astype(int)).max(), 1)
+                srgb = np.where(exr["albedo"] <= 0.0031308, exr["albedo"] * 12.92, 1.055 * np.maximum(exr["albedo"], 1e-9) ** (1 / 2.4) - 0.055)
+                self.assertLessEqual(np.abs(srgb * 255 - png["albedo"][..., :3]).max(), 0.51)
+                raw = np.asarray(DEFAULT_FABRIC.call("fbm_weave" if key == "strata" else f"{key}_height", *np.meshgrid(*[np.arange(256) * 2 * math.pi / 256] * 2, indexing="xy"), (seed % 997) * 0.173))
+                np.testing.assert_allclose(exr["height"], raw, atol=2e-4)
+                level = (raw - raw.min()) / (raw.max() - raw.min())
+                self.assertLessEqual(np.abs(png["height"][..., 0] - 255 * level).max(), 0.6)
+                np.testing.assert_allclose(exr["normal"], normals, atol=1e-3)
+                np.testing.assert_allclose(np.linalg.norm(exr["normal"], axis=-1), 1.0, atol=1e-4)
+                self.assertGreater(exr["normal"][..., 2].min(), 0)
+                self.assertLessEqual(np.abs(png["normal"][..., :3] - 255 * (0.5 + 0.5 * normals)).max(), 0.7)
+                # the last column leads on to the first instead of repeating it
+                self.assertGreater(np.abs(exr["height"][:, 0] - exr["height"][:, -1]).max(), 0)
+        tall = self.decode(got, "tall.exr")
+        self.assertEqual(tall.shape, (512, 512))
+        uu, vv = np.meshgrid(*[np.arange(512) * 2 * math.pi / 512] * 2, indexing="xy")
+        np.testing.assert_allclose(tall, DEFAULT_FABRIC.call("concrete_height", uu, vv, 42 * 0.173), atol=2e-4)
+        self.assertEqual(self.decode(got, "tall.png").shape, (512, 512, 4))
+        if not chrome.software():                              # the largest size, too slow without a GPU
+            normal, large = self.decode(got, "large.png"), self.decode(got, "large.exr")
+            self.assertEqual((normal.shape, large.shape), ((4096, 4096, 4), (4096, 4096)))
+            np.testing.assert_allclose(large[::8, ::8], tall, atol=2e-5)
+
+    def test_the_export_button(self):
+        got = self.answer("exports", large=not chrome.software())
+        self.assertRegex(got["said"]["tiles"], r"^Saved albedo, height, normal at 256 px, [\d.]+ MB\.$")
+        self.assertIn("seam", got["said"]["seam"])
+        self.assertIn("Fix the source first", got["said"]["stale"])
+        self.assertIn("not finite", got["said"]["infinite"])
+        self.assertIn("at least one map", got["said"]["none"])
+        self.assertEqual(got["saved"], [f"{n}_{m}_256.png" for n in ("concrete_height", "silk_manifold") for m in ("albedo", "height", "normal")])
+
+    def test_editing(self):
+        got = self.answer("editing")
+        s = got["steps"]
+        self.assertEqual(s["typing"]["status"], "Waiting for you to finish typing")
+        for k in ("start", "edited", "accepted", "last", "reset", "plate"):
+            with self.subTest(step=k):
+                self.assertRegex(s[k]["status"], "^Compiled ")
+                self.assertEqual((s[k]["error"], s[k]["stale"], s[k]["list"], s[k]["invalid"]), (False, False, "", "false"))
+        self.assertGreater(got["changed"], 50)
+        for k in ("broken", "empty"):
+            with self.subTest(step=k):
+                self.assertEqual((s[k]["error"], s[k]["stale"]), (True, True))
+                self.assertTrue(s[k]["list"])
+        self.assertTrue(got["kept"] and got["keptRefused"] and got["camera"])
+        self.assertEqual((s["refused"]["status"], s["refused"]["error"], s["refused"]["stale"]), ("The GPU rejected this shader", True, True))
+        self.assertRegex(s["refused"]["list"], r"nonsense|line \d+")
+        self.assertRegex(s["broken"]["list"], r"^Line 1, column \d+: ")
+        self.assertTrue(got["reveal"][0] and got["reveal"][1] > 10)
+        self.assertAlmostEqual(got["lastValue"], 0.021, places=9)        # 0.021 * sin(12 * pi / 24)
+        self.assertEqual((got["restored"], got["remembered"], got["extra"], got["extraMoved"], got["dead"]), (True, True, "k", True, []))
+
+    def test_a_slow_machine_gets_motion_and_fewer_pixels(self):
+        got = self.answer("slow")
+        self.assertRegex(got["rate"], r", \d\.\d fps, ")
+        self.assertTrue(got["moved"])
+        self.assertAlmostEqual(got["then"] / got["width"], 0.75, delta=0.01)
+
+    def test_keyboard_names_and_layout(self):
+        got = self.answer("editing")
+        self.assertEqual(got["keys"], [True] * 6)
+        self.assertEqual((got["unnamed"], got["valueText"], got["unreachable"], got["live"]), ([], 0, 0, ["status", "status"]))
+        self.assertLessEqual(got["overflow"], 0)
+        self.assertEqual(got["resources"], [])
+
+    def test_nothing_is_missing_from_the_page(self):
+        paths = {p.split("?")[0] for p in self.answer("editing")["paths"]} - {"/job", "/favicon.ico"}
+        self.assertTrue(all((ROOT / p.lstrip("/")).exists() for p in paths), paths)
+        self.assertIn("/viewer/world_fabric.sel", paths)
+
+
+class TestWebGPU(Browser, unittest.TestCase):
+    backend = "webgpu"
+
+    def test_webgl2_takes_over_when_the_gpu_is_lost(self):
+        got = self.answer("fallback", missing=False)
+        self.assertEqual(got["first"], "WebGPU")
+        self.assertRegex(got["then"], r"^WebGL2 \(WebGPU stopped: test loss\)$")
+        self.assertRegex(got["status"], "^Compiled ")
+        self.assertFalse(got["bad"])
+        self.assertGreater(got["deviation"], 5)
+
+
+class TestWebGL2(Browser, unittest.TestCase):
+    backend = "webgl2"
+
+    def test_the_page_opens_without_webgpu(self):
+        got = self.answer("fallback", missing=True)
+        self.assertRegex(got["then"], "^WebGL2")
+        self.assertRegex(got["status"], "^Compiled ")
+        self.assertGreater(got["deviation"], 5)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -8,12 +8,31 @@ on:
 
 jobs:
   ci:
-    name: Test Pure-SEL Fabric & Multi-Target Codegen
+    name: ${{ matrix.name }}
     runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Test Pure-SEL Fabric & Multi-Target Codegen
+            tests: test_worldgen test_studio.TestBrowserCompiler
+          - name: Studio on WebGPU
+            tests: test_studio.TestWebGPU
+          - name: Studio on WebGL2
+            tests: test_studio.TestWebGL2
+    env:
+      # the runner has Chrome but no GPU: draw on the processor, and fail rather than skip when the browser cannot be used
+      STRATAWEAVE_SOFTWARE_GPU: "1"
+      STRATAWEAVE_REQUIRE_BROWSER: "1"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-      - run: pip install numpy
-      - run: PYTHONPATH=src python3 -m unittest discover -s test -v
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers
+      - run: pip install numpy opencv-python-headless==4.11.0.86      # 5.1 does not read the EXR files
+      - run: PYTHONPATH=src:test python3 -m unittest -v ${{ matrix.tests }}
