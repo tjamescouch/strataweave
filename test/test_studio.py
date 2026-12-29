@@ -208,7 +208,7 @@ class Browser:
     def setUpClass(cls):
         need(chrome.find(), "Chrome")
         cls.flags, cls.answers = chrome.flags_for(cls.backend), {}
-        need(cls.flags is not None, "a software WebGPU adapter")
+        need(cls.flags is not None, "a software WebGPU adapter that works (" + "; ".join(chrome.refused) + ")")
 
     def answer(self, mode, **more):
         key = (mode, *more.items())
@@ -222,7 +222,7 @@ class Browser:
         self.assertEqual(got["backend"], {"webgpu": "WebGPU", "webgl2": "WebGL2"}[self.backend])
         self.assertEqual(got["module"], [])
         self.assertEqual(len(got["views"]), 12)
-        self.assertRegex(got["rate"][0], r"^\d+ × \d+, \d+ fps, [\d.]+ ms$")
+        self.assertRegex(got["rate"][0], r"^\d+ × \d+, [\d.]+ fps, [\d.]+ ms$")
         for key, v in got["views"].items():
             with self.subTest(view=key):
                 self.assertRegex(v["status"], "^Compiled ")
@@ -330,6 +330,12 @@ class Browser:
         self.assertTrue(got["reveal"][0] and got["reveal"][1] > 10)
         self.assertAlmostEqual(got["lastValue"], 0.021, places=9)        # 0.021 * sin(12 * pi / 24)
         self.assertEqual((got["restored"], got["remembered"], got["extra"], got["extraMoved"], got["dead"]), (True, True, "k", True, []))
+
+    def test_a_slow_machine_gets_motion_and_fewer_pixels(self):
+        got = self.answer("slow")
+        self.assertRegex(got["rate"], r", \d\.\d fps, ")
+        self.assertTrue(got["moved"])
+        self.assertAlmostEqual(got["then"] / got["width"], 0.75, delta=0.01)
 
     def test_keyboard_names_and_layout(self):
         got = self.answer("editing")

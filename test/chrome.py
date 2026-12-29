@@ -35,6 +35,7 @@ def find() -> str | None:
 
 
 _adapter_flags: list[str] | None = None
+refused: list[str] = []      # why each set of flags was passed over
 
 
 def flags_for(backend: str) -> list[str] | None:
@@ -48,11 +49,13 @@ def flags_for(backend: str) -> list[str] | None:
         _adapter_flags = []
         for flags in SOFTWARE:
             try:
-                if run({"mode": "probe", "backend": "webgpu"}, ["--no-sandbox", *flags], timeout=90)["adapter"]:
+                got = run({"mode": "probe", "backend": "webgpu"}, ["--no-sandbox", *flags], timeout=90)
+                if got["adapter"]:
                     _adapter_flags = ["--no-sandbox", *flags]
                     break
-            except (TimeoutError, RuntimeError):
-                continue
+                refused.append(got["why"])
+            except (TimeoutError, RuntimeError) as e:
+                refused.append(str(e).strip())
     return _adapter_flags or None
 
 

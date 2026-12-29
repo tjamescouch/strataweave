@@ -59,13 +59,25 @@ const MODES = {
   /** Whether this browser's WebGPU can do the work: some adapters are offered and then die at their first drawing or readback. */
   async probe() {
     const st = await open("preset=plate", 300, 300);
-    if (st.s.backend.name !== "WebGPU") return { adapter: false };
+    if (st.s.backend.name !== "WebGPU") return { adapter: false, why: st.$("backend").textContent };
     for (const key of ["plate", "terrain", "silk"]) {
       await show(st, key);
       look(st);
       await st.s.makeMap("normal", "png", 256);
     }
-    return { adapter: st.s.backend.name === "WebGPU" && !st.s.backend.gone };
+    return { adapter: st.s.backend.name === "WebGPU" && !st.s.backend.gone, why: st.$("backend").textContent };
+  },
+
+  /** A machine that needs over a second for each picture still sees it move, and is given fewer pixels. */
+  async slow() {
+    const st = await open("preset=plate", 300, 300), { backend } = st.s, draw = backend.draw, width = await until("the canvas to be sized", () => /still/.test(st.$("rate").textContent) && st.s.canvas.width), orbit = st.s.cam.orbit;
+    backend.draw = function (...a) { draw.apply(this, a); for (const end = performance.now() + 1050; performance.now() < end;); };
+    st.s.state.animate = true;
+    const rate = await until("the frame rate", () => /fps/.test(st.$("rate").textContent) && st.$("rate").textContent);
+    await until("fewer pixels", () => st.s.canvas.width < width);
+    st.s.state.animate = false;
+    delete backend.draw;
+    return { rate, moved: st.s.cam.orbit !== orbit, width, then: st.s.canvas.width };
   },
 
   /** Every preset compiles, draws something, and gives its numbers. */

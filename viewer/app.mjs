@@ -257,7 +257,8 @@ function openPreset(key) {
 }
 
 // ---- drawing
-let last = 0, frames = [], slowFor = 0, timing = false;
+let last = null, frames = [], slowFor = 0, timing = false;
+document.addEventListener("visibilitychange", () => { last = null; frames = []; });      // a hidden page is given no frames: that gap is not slowness
 function resize() {
   const dpr = 2 * renderScale,       // two pixels to a CSS pixel even where the screen has one: the finest relief needs the averaging
      w = Math.max(1, Math.round(canvas.clientWidth * dpr)), h = Math.max(1, Math.round(canvas.clientHeight * dpr));
@@ -265,26 +266,27 @@ function resize() {
 }
 function frame(now) {
   requestAnimationFrame(frame);
-  const dt = now - last;
+  const dt = last === null ? 0 : now - last;
   last = now;
   if (!live || !backend || backend.gone) return;
-  if (S.animate && dt < 1000) {
-    clock += dt / 1000;
-    if (live.view === "weave") { cam.orbit += dt * 0.004; showCamera(); }
+  if (S.animate) {
+    const step = Math.min(dt, 250);      // no leap after a stall
+    clock += step / 1000;
+    if (live.view === "weave") { cam.orbit += step * 0.004; showCamera(); }
     dirty = true;
   }
   resize();
   if (!dirty) { frames = []; $("rate").textContent = `${canvas.width} × ${canvas.height}, still`; return; }
   dirty = false;
   backend.draw(live.program, uniforms());
-  if (dt > 1000) { frames = []; return; }
+  if (!dt) return;
   frames.push(dt);
   if (frames.length > 60) frames.shift();
-  if (frames.length < 10) return;
-  const mean = frames.reduce((a, b) => a + b) / frames.length;
-  if (frames.length % 10 === 0 || now % 250 < dt) $("rate").textContent = `${canvas.width} × ${canvas.height}, ${Math.round(1000 / mean)} fps, ${mean.toFixed(1)} ms`;
-  slowFor = mean > 21 && !exporting ? slowFor + 1 : 0;
-  if (slowFor > 60 && renderScale > 0.5 && !timing) { slowFor = 0; lighten(); }
+  const total = frames.reduce((a, b) => a + b), mean = total / frames.length;
+  if (frames.length < 10 && total < 1000) return;
+  if (frames.length % 10 === 0 || now % 250 < dt) $("rate").textContent = `${canvas.width} × ${canvas.height}, ${mean > 100 ? (1000 / mean).toFixed(1) : Math.round(1000 / mean)} fps, ${mean.toFixed(1)} ms`;
+  slowFor = mean > 21 && !exporting ? slowFor + dt : 0;
+  if (slowFor > 1250 && renderScale > 0.5 && !timing) { slowFor = 0; lighten(); }
 }
 /** Short of 48 fps for a second: draw fewer pixels, but only if drawing is what takes the time and not a browser that shows fewer frames. */
 async function lighten() {
@@ -296,7 +298,7 @@ async function lighten() {
     for (let i = 0; i < 3; i++) on.draw(live.program, uniforms());
     await on.finish();
     if (on === backend && (performance.now() - start) / 3 > 12) { renderScale -= 0.25; frames = []; }
-  } catch { /* a lost device is handled by recover() */ } finally { timing = false; }
+  } catch { /* a lost device is handled by recover() */ } finally { timing = false; last = null; }      // nor is the time this took
 }
 
 /** Milliseconds per frame drawn back to back, without the display's limit. */
