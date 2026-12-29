@@ -1,7 +1,7 @@
 """StrataWeave: Pure-.sel Procedural Texture, Bump Normal, Skybox & Terrain Fabric Compiler."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import math
 from pathlib import Path
 import sys
@@ -124,6 +124,8 @@ def _mul(a: object, b: object) -> object:
 
 
 def _subst(e: object, mapping: dict[str, object]) -> object:
+    """Replace free names in an AST. A binder hides the names it binds, and only numbers may be
+    substituted under one: any other expression could mention a name the binder would capture."""
     if isinstance(e, N.Num):
         return e
     if isinstance(e, N.Name):
@@ -135,12 +137,18 @@ def _subst(e: object, mapping: dict[str, object]) -> object:
     if isinstance(e, N.Call):
         return N.Call(e.fn, tuple(_subst(a, mapping) for a in e.args))
     if isinstance(e, N.Binder):
-        return N.Binder(e.kind, e.binds, _subst(e.body, mapping), e.temp, e.constraints, e.bare)
+        bound = {b.name if hasattr(b, "name") else str(b) for b in e.binds}
+        inner = {k: v for k, v in mapping.items() if k not in bound}
+        if not all(isinstance(v, N.Num) for v in inner.values()):
+            raise ValueError(f"SEL binder must be expanded before substitution: {e!r}")
+        return N.Binder(e.kind, e.binds, _subst(e.body, inner), e.temp, e.constraints, e.bare)
     return e
 
 
 def _diff_ast(e: object, var: str, fn_defs: dict[str, N.Def]) -> object:
-    """Symbolic partial differentiation of Selection Calculus `'[var] expr` on `sel.nodes` AST."""
+    """Symbolic partial differentiation of Selection Calculus `'[var] expr` on `sel.nodes` AST.
+
+    `fn_defs` holds closed definitions (see `_close_defs`)."""
     if isinstance(e, N.Num):
         return _num(0.0)
     if isinstance(e, N.Name):
@@ -213,6 +221,49 @@ def _expand_binders(e: object, fn_defs: dict[str, N.Def]) -> object:
     raise ValueError(f"Unsupported SEL binder in world fabric lowering: {e!r}")
 
 
+def _called_names(e: object) -> set[str]:
+    if isinstance(e, N.Neg):
+        return _called_names(e.expr)
+    if isinstance(e, N.BinOp):
+        return _called_names(e.left) | _called_names(e.right)
+    if isinstance(e, N.Call):
+        names = {e.fn.id} if isinstance(e.fn, N.Name) else set()
+        return names.union(*(_called_names(a) for a in e.args))
+    if isinstance(e, N.Binder):
+        return _called_names(e.body)
+    return set()
+
+
+def _close_defs(defs: dict[str, N.Def], consts: dict[str, float]) -> dict[str, N.Def]:
+    """Reduce every body to closed form over its own parameters, callees before callers.
+
+    Constants and gradient binders are resolved in the scope of the definition they are written
+    in, so inlining a call can neither capture a constant nor rebind a gradient variable. A
+    parameter or a bound variable hides a constant of the same name.
+    """
+    closed: dict[str, N.Def] = {}
+    active: set[str] = set()
+
+    def close(name: str) -> None:
+        if name in closed:
+            return
+        if name in active:
+            raise ValueError(f"Recursive SEL definition: {name}")
+        active.add(name)
+        fd = defs[name]
+        for callee in sorted(_called_names(fd.body) & defs.keys()):
+            close(callee)
+        params = {p.id if hasattr(p, "id") else str(p) for p in (fd.params or ())}
+        scope = {k: _num(v) for k, v in consts.items() if k not in params}
+        body = _expand_binders(_subst(fd.body, scope), closed)
+        # a derivative by a constant's own name leaves that name free: it is the constant again
+        closed[name] = replace(fd, body=_subst(body, scope))
+
+    for name in defs:
+        close(name)
+    return {name: closed[name] for name in defs}
+
+
 def _fmt_f(txt: str) -> str:
     val = float(txt)
     s = f"{val:.8g}"
@@ -221,18 +272,16 @@ def _fmt_f(txt: str) -> str:
     return s
 
 
-def _lower_expr(e: object, target: str, consts: dict[str, float], fn_names: set[str]) -> str:
+def _lower_expr(e: object, target: str, fn_names: set[str]) -> str:
     if isinstance(e, N.Num):
         return _fmt_f(e.text)
     if isinstance(e, N.Name):
-        if e.id in consts:
-            return _fmt_f(str(consts[e.id]))
         return e.id
     if isinstance(e, N.Neg):
-        return f"(-{_lower_expr(e.expr, target, consts, fn_names)})"
+        return f"(-{_lower_expr(e.expr, target, fn_names)})"
     if isinstance(e, N.BinOp):
-        lhs = _lower_expr(e.left, target, consts, fn_names)
-        rhs = _lower_expr(e.right, target, consts, fn_names)
+        lhs = _lower_expr(e.left, target, fn_names)
+        rhs = _lower_expr(e.right, target, fn_names)
         if e.op in ("^", "**"):
             if isinstance(e.right, N.Num) and float(e.right.text) == 2.0:
                 return f"(({lhs}) * ({lhs}))"
@@ -246,7 +295,7 @@ def _lower_expr(e: object, target: str, consts: dict[str, float], fn_names: set[
         return f"({lhs} {e.op} {rhs})"
     if isinstance(e, N.Call) and isinstance(e.fn, N.Name):
         fn = e.fn.id
-        args = ", ".join(_lower_expr(a, target, consts, fn_names) for a in e.args)
+        args = ", ".join(_lower_expr(a, target, fn_names) for a in e.args)
         if fn in fn_names:
             return f"sel_{fn}({args})"
         if target == "numpy":
@@ -276,9 +325,9 @@ class CompiledSelFabric:
                 elif st.params is not None:
                     raw_fns[st.name] = st
         self.expanded_fns: dict[str, tuple[list[str], object]] = {}
-        for name, fd in raw_fns.items():
+        for name, fd in _close_defs(raw_fns, self.consts).items():
             pnames = [p.id if hasattr(p, "id") else str(p) for p in (fd.params or ())]
-            self.expanded_fns[name] = (pnames, _expand_binders(fd.body, raw_fns))
+            self.expanded_fns[name] = (pnames, fd.body)
         self._numpy_env: dict[str, Callable[..., np.ndarray | float]] = {}
         self._compile_numpy_runtime()
 
@@ -286,7 +335,7 @@ class CompiledSelFabric:
         fn_names = set(self.expanded_fns.keys())
         lines = ["import numpy as np"]
         for name, (pnames, body) in self.expanded_fns.items():
-            expr = _lower_expr(body, "numpy", self.consts, fn_names)
+            expr = _lower_expr(body, "numpy", fn_names)
             lines.append(f"def sel_{name}({', '.join(pnames)}):\n    return {expr}")
         ns: dict[str, object] = {}
         exec("\n\n".join(lines), ns)
@@ -308,9 +357,9 @@ class CompiledSelFabric:
             c_params = ", ".join(f"float {p}" for p in pnames)
             w_params = ", ".join(f"{p}: f32" for p in pnames)
             j_params = ", ".join(pnames)
-            c_expr = _lower_expr(body, "c", self.consts, fn_names)
-            w_expr = _lower_expr(body, "wgsl", self.consts, fn_names)
-            j_expr = _lower_expr(body, "js", self.consts, fn_names)
+            c_expr = _lower_expr(body, "c", fn_names)
+            w_expr = _lower_expr(body, "wgsl", fn_names)
+            j_expr = _lower_expr(body, "js", fn_names)
             cpp_metal.append(f"inline float sel_{name}({c_params}) {{\n  return {c_expr};\n}}")
             glsl.append(f"float sel_{name}({c_params}) {{\n  return {c_expr};\n}}")
             wgsl.append(f"fn sel_{name}({w_params}) -> f32 {{\n  return {w_expr};\n}}")
