@@ -124,6 +124,7 @@ def _mul(a: object, b: object) -> object:
 
 
 def _subst(e: object, mapping: dict[str, object]) -> object:
+    """Replace names in a closed-form AST. Binders must be expanded first: they bind their own names."""
     if isinstance(e, N.Num):
         return e
     if isinstance(e, N.Name):
@@ -135,7 +136,7 @@ def _subst(e: object, mapping: dict[str, object]) -> object:
     if isinstance(e, N.Call):
         return N.Call(e.fn, tuple(_subst(a, mapping) for a in e.args))
     if isinstance(e, N.Binder):
-        return N.Binder(e.kind, e.binds, _subst(e.body, mapping), e.temp, e.constraints, e.bare)
+        raise ValueError(f"SEL binder must be expanded before substitution: {e!r}")
     return e
 
 
@@ -174,7 +175,10 @@ def _diff_ast(e: object, var: str, fn_defs: dict[str, N.Def]) -> object:
         if fname in fn_defs:
             fd = fn_defs[fname]
             pnames = [p.id if hasattr(p, "id") else str(p) for p in (fd.params or ())]
-            inlined = _subst(fd.body, dict(zip(pnames, e.args)))
+            # A `'[u] ...` in the body differentiates by the definition's own `u`, so it is
+            # resolved before the caller's arguments replace the parameters.
+            body = _expand_binders(fd.body, fn_defs)
+            inlined = _subst(body, dict(zip(pnames, e.args)))
             return _diff_ast(inlined, var, fn_defs)
         u = e.args[0]
         du = _diff_ast(u, var, fn_defs)

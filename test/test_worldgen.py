@@ -1,6 +1,10 @@
+from pathlib import Path
+import re
+import tempfile
 import unittest
 import numpy as np
 from strataweave import (
+    CompiledSelFabric,
     BIOMES,
     BUILDING_SURFACES,
     DEFAULT_FABRIC,
@@ -53,6 +57,52 @@ class TestStrataWeavePureSel(unittest.TestCase):
         self.assertIn("#version 300 es", targets["webgl2_glsl"])
         self.assertIn("fn sel_sky_cloud_field", targets["webgpu_wgsl"])
         self.assertIn("export function sel_grass_sway_x", targets["javascript_esm"])
+
+    def test_derivative_through_a_gradient_function_called_with_other_arguments(self) -> None:
+        source = """
+f(u, v) = u * u * v + sin(u * v)
+fu(u, v) = '[u] f(u, v)
+swapped(u, v) = fu(v, u)
+scaled(u, v) = fu(2.0 * u, v)
+nested(u, v) = scaled(v, u * v)
+swapped_du(u, v) = '[u] swapped(u, v)
+swapped_dv(u, v) = '[v] swapped(u, v)
+scaled_du(u, v) = '[u] scaled(u, v)
+scaled_dv(u, v) = '[v] scaled(u, v)
+nested_du(u, v) = '[u] nested(u, v)
+nested_dv(u, v) = '[v] nested(u, v)
+p(u, v) = u * u * v
+pu(u, v) = '[u] p(u, v)
+g(u, v) = pu(v, u)
+s(u, v) = '[u] g(u, v)
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "gradient_calls.sel"
+            path.write_text(source, encoding="utf-8")
+            fabric = CompiledSelFabric(path)
+
+        # Evaluate the emitted source of every target: its bodies are plain arithmetic and calls.
+        evaluators = {"numpy": fabric.call}
+        for target, text in fabric.emit_targets().items():
+            env: dict = {"Math": math, "sin": math.sin, "cos": math.cos, "pow": math.pow}
+            found = re.findall(r"sel_(\w+)\(([^)]*)\)[^{\n]*\{\s*return (.*);\s*\}", text)
+            self.assertEqual({name for name, _, _ in found}, set(fabric.expanded_fns), target)
+            for name, params, expr in found:
+                names = params.replace("float ", "").replace(": f32", "")
+                env[f"sel_{name}"] = eval(f"lambda {names}: {expr}", env)
+            evaluators[target] = lambda name, *args, env=env: env[f"sel_{name}"](*args)
+
+        eps = 1e-6
+        u, v = 0.7, 1.3
+        for target, call in evaluators.items():
+            with self.subTest(target=target):
+                self.assertAlmostEqual(float(call("g", 2.0, 3.0)), 12.0)
+                self.assertAlmostEqual(float(call("s", 2.0, 3.0)), 6.0)
+                for name in ("swapped", "scaled", "nested"):
+                    fd_u = (call(name, u + eps, v) - call(name, u - eps, v)) / (2.0 * eps)
+                    fd_v = (call(name, u, v + eps) - call(name, u, v - eps)) / (2.0 * eps)
+                    self.assertAlmostEqual(float(fd_u), float(call(f"{name}_du", u, v)), places=6, msg=name)
+                    self.assertAlmostEqual(float(fd_v), float(call(f"{name}_dv", u, v)), places=6, msg=name)
 
     def test_building_surfaces_tile_and_their_bump_normals_are_the_sel_derivatives(self) -> None:
         self.assertEqual(set(BUILDING_SURFACES), {"concrete", "block", "corrugated", "plate", "glass"})
