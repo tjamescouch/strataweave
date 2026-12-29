@@ -58,6 +58,25 @@ class TestStrataWeavePureSel(unittest.TestCase):
         self.assertIn("fn sel_sky_cloud_field", targets["webgpu_wgsl"])
         self.assertIn("export function sel_grass_sway_x", targets["javascript_esm"])
 
+    def _compile_for_every_target(self, source: str) -> dict:
+        """Compile SEL text and return a `call(name, *args)` for NumPy and each emitted target."""
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "gradient_calls.sel"
+            path.write_text(source, encoding="utf-8")
+            fabric = CompiledSelFabric(path)
+
+        # Evaluate the emitted source of every target: its bodies are plain arithmetic and calls.
+        evaluators = {"numpy": fabric.call}
+        for target, text in fabric.emit_targets().items():
+            env: dict = {"Math": math, "sin": math.sin, "cos": math.cos, "pow": math.pow}
+            found = re.findall(r"sel_(\w+)\(([^)]*)\)[^{\n]*\{\s*return (.*);\s*\}", text)
+            self.assertEqual({name for name, _, _ in found}, set(fabric.expanded_fns), target)
+            for name, params, expr in found:
+                names = params.replace("float ", "").replace(": f32", "")
+                env[f"sel_{name}"] = eval(f"lambda {names}: {expr}", env)
+            evaluators[target] = lambda name, *args, env=env: env[f"sel_{name}"](*args)
+        return evaluators
+
     def test_derivative_through_a_gradient_function_called_with_other_arguments(self) -> None:
         source = """
 f(u, v) = u * u * v + sin(u * v)
@@ -76,22 +95,7 @@ pu(u, v) = '[u] p(u, v)
 g(u, v) = pu(v, u)
 s(u, v) = '[u] g(u, v)
 """
-        with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "gradient_calls.sel"
-            path.write_text(source, encoding="utf-8")
-            fabric = CompiledSelFabric(path)
-
-        # Evaluate the emitted source of every target: its bodies are plain arithmetic and calls.
-        evaluators = {"numpy": fabric.call}
-        for target, text in fabric.emit_targets().items():
-            env: dict = {"Math": math, "sin": math.sin, "cos": math.cos, "pow": math.pow}
-            found = re.findall(r"sel_(\w+)\(([^)]*)\)[^{\n]*\{\s*return (.*);\s*\}", text)
-            self.assertEqual({name for name, _, _ in found}, set(fabric.expanded_fns), target)
-            for name, params, expr in found:
-                names = params.replace("float ", "").replace(": f32", "")
-                env[f"sel_{name}"] = eval(f"lambda {names}: {expr}", env)
-            evaluators[target] = lambda name, *args, env=env: env[f"sel_{name}"](*args)
-
+        evaluators = self._compile_for_every_target(source)
         eps = 1e-6
         u, v = 0.7, 1.3
         for target, call in evaluators.items():
@@ -103,6 +107,34 @@ s(u, v) = '[u] g(u, v)
                     fd_v = (call(name, u, v + eps) - call(name, u, v - eps)) / (2.0 * eps)
                     self.assertAlmostEqual(float(fd_u), float(call(f"{name}_du", u, v)), places=6, msg=name)
                     self.assertAlmostEqual(float(fd_v), float(call(f"{name}_dv", u, v)), places=6, msg=name)
+
+    def test_parameters_and_gradient_variables_hide_constants_of_the_same_name(self) -> None:
+        source = """
+k = 2.0
+low = -3.0
+id(k) = k
+f(u) = k * u + low
+g(k) = f(k)
+g_dk(k) = '[k] f(k)
+hidden(k, u) = '[k] (k * k * u)
+by_const(u) = '[k] (k * k * u)
+by_const_dk(k) = '[k] by_const(k)
+other_scope(u) = '[k] f(u)
+"""
+        expected = [
+            ("id", (5.0,), 5.0),
+            ("f", (5.0,), 7.0),
+            ("g", (5.0,), 7.0),
+            ("g_dk", (5.0,), 2.0),  # not 2k: the k inside f is the constant
+            ("hidden", (5.0, 3.0), 30.0),
+            ("by_const", (3.0,), 12.0),  # 2ku at the constant k
+            ("by_const_dk", (3.0,), 4.0),
+            ("other_scope", (5.0,), 0.0),
+        ]
+        for target, call in self._compile_for_every_target(source).items():
+            for name, args, want in expected:
+                with self.subTest(target=target, function=name):
+                    self.assertAlmostEqual(float(call(name, *args)), want)
 
     def test_building_surfaces_tile_and_their_bump_normals_are_the_sel_derivatives(self) -> None:
         self.assertEqual(set(BUILDING_SURFACES), {"concrete", "block", "corrugated", "plate", "glass"})
