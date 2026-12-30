@@ -5,10 +5,10 @@ live in-browser editing, symbolic partial differentiation, hot-swapped webgpu or
 ## flow
 
 1. reader selects one of the `12` [world-fabric](../components/world-fabric.md) views or edits `.sel` surface equations and `'[u]` / `'[v]` (or `'[x]` / `'[z]`) derivative definitions in the split-pane editor of [webgpu-fabric-studio](../components/webgpu-fabric-studio.md).
-2. while typing is in progress, the status bar indicates it is waiting for typing to pause; once debounced, the in-browser parser ([sel-parser](../components/sel-parser.md)) builds an immutable syntax tree and checks binder parenthesization, duplicate definitions, and parameter lists.
-3. the in-browser compiler ([symbolic-compiler](../components/symbolic-compiler.md)) expands `'[u]`, `'[v]`, `'[x]`, and `'[z]` binders symbolically into closed-form expressions for height `h` and exact OpenGL `+Y` unit normals `normalize(-dh_du * scale, -dh_dv * scale, 1)`, creating UI sliders for any extra scalar parameters and flagging warnings if a hand-written gradient disagrees with symbolic differentiation.
+2. while typing is in progress, the status bar indicates it is waiting for typing to pause; `180` ms after the last key, the in-browser parser ([sel-parser](../components/sel-parser.md)) builds an immutable syntax tree.
+3. the in-browser compiler ([symbolic-compiler](../components/symbolic-compiler.md)) expands `'[u]`, `'[v]`, `'[x]`, and `'[z]` binders symbolically into closed-form expressions for height `h` and its exact unit normals, adds a slider for each extra parameter, and warns about a declared gradient that is not the derivative.
 4. [webgpu-fabric-studio](../components/webgpu-fabric-studio.md) emits `fn sel_*` WGSL for WebGPU (or `#version 300 es` GLSL on WebGL2), compiles the shader module asynchronously, and hot-swaps the active `3`D PBR pipeline in place without resetting camera orbit state.
-5. when the reader triggers map export (`256` to `4096` px), [webgpu-fabric-studio](../components/webgpu-fabric-studio.md) renders scanline strips across `[0, 2 * pi)` (reporting an explicit seam notice when exporting aperiodic silk or caustic manifolds), verifies every texel is finite, and streams downloadable `8`-bit RGBA PNG or `32`-bit float linear OpenEXR files for albedo, height, and OpenGL `+Y` normals.
+5. when the reader triggers map export (`256` to `4096` px), [webgpu-fabric-studio](../components/webgpu-fabric-studio.md) renders scanline strips across `[0, 2 * pi)` (terrain: `2800` m square around the origin), checks that every texel is finite, downloads one file per chosen map, and says if they will show a seam.
 
 ## failure modes
 

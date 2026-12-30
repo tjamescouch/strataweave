@@ -25,6 +25,8 @@ exposes:
 
 ## invariants
 
-- every periodic weave (`fbm_weave`) and architectural building surface (`concrete`, `block`, `corrugated`, `plate`, `glass`) uses integer angular multipliers on `u` and `v` so values repeat every `2 * pi` radians within `1e-9` with zero tile seam
+- `fbm_weave`, the five building surfaces, and their slopes, tones, and rust repeat every `2 * pi` in `u` and in `v` within `1e-9`; largest measured is `2e-11` [partial: the tests check only the five building heights]
+- `sky_cloud_field` and `sky_aurora_ribbon` repeat every `2 * pi` in `theta`, so a skybox closes on itself
+- the silk and caustic surfaces do not repeat
 - every tangent derivative definition (`bump_du`, `bump_dv`, `terrain_dx`, `terrain_dz`, `silk_du`, `silk_dv`, `<surface>_du`, `<surface>_dv`) is declared as a symbolic gradient binder over its corresponding height or manifold function rather than a separate manual formula
 - every expression uses only closed-form differentiable arithmetic and elementary functions (`+`, `-`, `*`, `/`, constant numeric powers, `sin`, `cos`, `exp`, `sqrt`)

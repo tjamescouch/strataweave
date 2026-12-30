@@ -1,28 +1,39 @@
 # webgpu-fabric-studio
 
-zero-backend static browser workbench (`viewer/index.html`) for live `.sel` differential surface editing, 60 fps webgpu and webgl2 pbr preview, and scanline-strip png and openexr map export.
+zero-backend static browser workbench (`viewer/index.html`) for live `.sel` differential surface editing, webgpu and webgl2 pbr preview, and scanline-strip png and openexr map export.
 
 ## state
 
-- active `.sel` buffer loaded from [world-fabric](world-fabric.md) presets (`12` views spanning weaves, architectural materials, silk manifolds, spectral caustics, and continental terrain with atmospheric skybox) or user-authored differential equations, paired with line-and-column diagnostics and local storage persistence
-- last known valid compiled shader bundle (`webgpu_wgsl` and `webgl2_glsl` `#version 300 es`) and active GPU render pipeline
-- `3`D PBR orbit scene state covering camera orbit and zoom, directional light azimuth and elevation, normal scale, tiling factor, dynamic slow-machine resolution scaling (`0.75x` pixel budget under low frame rates), and live resolution/FPS/ms telemetry
-- ARIA-labeled biome palette, architectural surface, seed, dynamic extra `.sel` parameter sliders, map channel checkboxes (`albedo`, `height`, `normal`), format selector (`PNG` `8`-bit RGBA vs. `OpenEXR` `32`-bit float), and export resolution (`256` to `4096` px)
+- active `.sel` buffer for each of `12` presets spanning weaves, architectural materials, silk manifolds, spectral caustics, terrain with atmospheric skybox, and the reader's own surface, with line-and-column diagnostics
+- the reader's edits, kept when the preset changes and when the page is reloaded [partial: lost on reload; nothing is stored]
+- last source that compiled and the gpu pipeline drawn from it
+- camera orbit and zoom, light azimuth and elevation, normal scale, tiling factor, and measured resolution, fps, and ms
+- ARIA-labeled controls for biome palette, architectural surface, seed, extra `.sel` parameters, chosen maps (`albedo`, `height`, `normal`), format (`PNG` or `OpenEXR`), and size (`256`, `512`, `1024`, `2048`, or `4096` px)
 
 ## capabilities
 
-- render a split-pane `.sel` source editor with instant preset switching, automatic slider generation for user-added scalar function parameters, and false-gradient warnings when a hand-written derivative disagrees with symbolic `'[u]` / `'[v]`
-- compile scalar heightfields `h(u, v)` and exact analytical OpenGL `+Y` unit normals (`normalize(-h'[u] * scale, -h'[v] * scale, 1)`) client-side into WebGPU WGSL and WebGL2 `#version 300 es` shaders, hot-swapping the live `3`D PBR pipeline without resetting camera orbit state
-- fall back automatically from WebGPU to WebGL2 both when `navigator.gpu` is absent at startup and mid-session if the WebGPU device is lost
-- export albedo, raw/normalized height, and OpenGL `+Y` analytical normal maps up to `4096 x 4096` px client-side in scanline strips (`viewer/export.mjs`) as `8`-bit sRGB PNG (`0.5 + 0.5 * n` for normals) and uncompressed `32`-bit float linear OpenEXR without holding a full `4096` px float buffer in memory, refusing any export containing `NaN` or `Inf` texels [partial: aperiodic silk and caustic presets are not 2*pi-periodic in world_fabric.sel; the studio warns explicitly about the boundary seam upon export]
+- edit `.sel` source beside its picture, with instant preset switching and the sliders and gradient warnings of [symbolic-compiler](symbolic-compiler.md)
+- compile a heightfield and its exact normals in the browser and swap the picture without moving the camera
+- draw every view at `60` fps or better at `1714 x 1056` [partial: measured only on an Apple M3 Ultra, where a `1920 x 1080` frame takes at most `6` ms on either backend]
+- draw to a `0.75x` pixel budget when the picture stays under `48` fps for `1.25` s and a frame takes over `12` ms to draw [partial: the page takes `75%` of each side, about `56%` of the pixels, and if still slow `50%` of each side, `25%` of the pixels]
+- run in every browser that has WebGPU or WebGL2 [partial: only Chrome has been tried]
+- export albedo, height, and normal maps in strips of at most `256` rows, so a `4096` px map is never held whole as floats
+- export a silk or caustic map that tiles [partial: these surfaces are not `2 * pi`-periodic in the `.sel`; the page says there is a seam]
+- say when any other exported map does not tile [partial: the notice appears when opposite edges differ by more than `1e-6` of the height range, as at a frequency of `1.25`, but never for terrain, which does not tile either]
 - bake and export looping time-varying `3`D `(u, v, t)` animated fabric, ocean wave, and spectral caustic flipbook sheets or WebM video clips directly in the browser [not-implemented: time-varying 3D (u, v, t) animated fabric & ocean caustic flipbook/WebM export]
 - fit `.sel` surface parameters (`@`) directly in the studio against a user-dropped reference normal or height photograph via WebGPU gradient descent [not-implemented: inverse material parameter fitting (@) matching a reference normal/height photo via differentiable .sel rendering]
 
 ## interfaces
 
 exposes:
-- static zero-backend web application at `viewer/index.html` deployable to GitHub Pages with zero external network URLs
-- client-side `.sel` compiler, downloadable standalone ES module exporter, and scanline-strip `.png` and `.exr` PBR map writers
+- static web application at `viewer/index.html`; `?preset=` picks the first view and `?backend=webgl2` skips WebGPU
+- downloadable WGSL, GLSL, and JavaScript source of the open `.sel` buffer
+- `.png` maps: `8`-bit RGBA rounded to the nearest step, alpha `255`
+  - albedo in sRGB; normal as `0.5 + 0.5 * n`, with green signed as in [constraints](../constraints.md#maps)
+  - height stretched so its lowest value is `0` and its highest `255`, with that range written in the file
+- `.exr` maps: uncompressed `32`-bit float
+  - albedo in linear RGB; normal as `n` itself, in RGB, with green signed as in [constraints](../constraints.md#maps)
+  - height as the raw value, in the single channel `Y`
 
 depends on:
 - [world-fabric](world-fabric.md)
@@ -32,7 +43,20 @@ depends on:
 
 ## invariants
 
-- makes zero external HTTP requests after static page load and bundles `viewer/world_fabric.sel` byte-identical to `files/sel/world_fabric.sel`
-- prefers WebGPU and transitions seamlessly to WebGL2 on missing adapter or `device.lost`, producing matching heights, derivatives, and OpenGL `+Y` unit normals (`||n||_2 = 1` within `1e-4`, `n.z > 0`) across both backends and Python synthesis
-- evaluates surface normals exclusively from symbolically differentiated `'[u]`, `'[v]`, `'[x]`, and `'[z]` expressions with zero `dFdx`/`dFdy` screen-space approximations
-- exported `256` to `4096` px PNG and OpenEXR maps match Python synthesis within `<= 1` 8-bit quantization step on albedo, `<= 2e-4` on EXR height, and `<= 1e-3` on EXR OpenGL `+Y` unit normals, with zero `NaN` or `Inf` texels
+- makes no request outside its own files, and `viewer/world_fabric.sel` is `files/sel/world_fabric.sel` byte for byte
+- normals come from the derivative of the height, even where the source declares a different gradient
+- WebGPU and WebGL2 each agree with Python within these bounds, on every built-in surface:
+
+| value | bound | largest measured |
+|-------|-------|------------------|
+| height | `2e-4` of `max(1, largest height)` | `2e-5`; on terrain, `3e-4` m of `255` m |
+| slope, caustic laplacian | the larger of `2e-3` and `2e-4` of the largest | `1.3e-3`, on the glass seams |
+| normal, each component | `1e-3` | `8e-5` |
+| normal length | `1` within `1e-5`, `z > 0` | `2e-7` |
+
+- WebGPU and WebGL2 on one gpu agree within `2e-5` in height and slope [partial: measured on an Apple M3 Ultra; no test compares them directly]
+- every other function of [world-fabric](world-fabric.md) agrees with Python on the gpu within the same bounds [partial: strata, tone, and rust are checked only through exported albedo; water, sky, and grass sway are not checked]
+- at frequency `1`, phase `0`, and normal scale `1`, an exported map of `256` to `4096` px equals the one from [texture-synthesizer](texture-synthesizer.md): albedo within `1` step of `255`, EXR height within `2e-4`, EXR normal within `1e-3`, and PNG normal and height within `0.7` step [partial: the tests cover the desert weave, `concrete`, `corrugated`, and `glass` at `256` px, and only the `concrete` height above that]
+- frequency, phase, normal scale, and seed change an exported map; tiling, relief, and shape do not
+- a file names what it takes to make it again [partial: a PNG names the surface, seed, and phase, but not frequency, normal scale, or extra parameters; an EXR names nothing]
+- a map with a `NaN` or infinite texel is never saved

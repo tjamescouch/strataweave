@@ -8,11 +8,11 @@ compilation of a selection calculus surface file into closed-form multi-target f
 2. [sel-parser](../components/sel-parser.md) tokenizes the text, resolves whitespace-sensitive operators and binder spans, and returns a list of immutable statement nodes.
 3. [symbolic-compiler](../components/symbolic-compiler.md) partitions top-level definitions into scalar numeric constants and parameterized function definitions.
 4. for each parameterized function, [symbolic-compiler](../components/symbolic-compiler.md) walks the expression tree bottom-up and expands every `'[var]` gradient binder by inlining called helper functions and applying symbolic differentiation rules, recursively differentiating nested gradient binders such as second-order Laplacians.
-5. [symbolic-compiler](../components/symbolic-compiler.md) lowers the resulting binder-free algebraic trees into vectorized callables for immediate evaluation and emits `cpp_metal`, `webgl2_glsl`, `webgpu_wgsl`, and `javascript_esm` source bundles.
+5. [symbolic-compiler](../components/symbolic-compiler.md) turns the binder-free trees into vectorized callables and emits `cpp_metal`, `webgl2_glsl`, `webgpu_wgsl`, and `javascript_esm` source bundles.
 
 ## failure modes
 
 - malformed `.sel` syntax or unclosed norm `||`: [sel-parser](../components/sel-parser.md) raises a syntax error formatted with line number, column pointer, and offending source line.
 - unparenthesized `+` or `-` inside a `sum`, `prod`, or `int` reduction body: [sel-parser](../components/sel-parser.md) refuses the ambiguous span requiring explicit parentheses.
 - `%` used as modulo instead of `mod(x, n)`: [sel-parser](../components/sel-parser.md) reports that `%` is the softmin binder.
-- unsupported operator, non-constant exponent, division by zero literal, recursive definition, or non-`grad` binder inside symbolic differentiation or target lowering: [symbolic-compiler](../components/symbolic-compiler.md) reports the offending syntax node and source line cleanly.
+- a program outside what can be lowered: [symbolic-compiler](../components/symbolic-compiler.md#invariants) refuses it by name.
