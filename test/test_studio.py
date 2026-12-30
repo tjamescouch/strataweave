@@ -182,6 +182,7 @@ s_dv(u, v) = '[v] s(u, v)"""
             h + right.split("\n")[0]: [], h + "h_du(u, v, k) = 2.0 * u + 2.0 * v + k * cos(u) / (2.0 + cos(v)) + 0.0001": [2], h + "h_du(u, v) = 2.0 * (u + v)": [2], "h(u, v, phase) = u * v\nh_du(u, v) = v": [],
             "h(u, v) = exp(u) * exp(v)\nh_dv(u, v) = exp(u + v)": [], "h(u, v) = sqrt(u - 3.0) * v\nh_du(u, v) = v / (2.0 * sqrt(u - 3.0))\nh_dv(u, v) = sqrt(u - 3.0) * 1.01": [3],
             "h(u, v, a, b) = a * u + b * v\nh_du(u, v, b, a) = a + 0.0 * b\nh_dv(u, v, b, a) = a": [3], "h(u, v) = 2.0\nh_du(u, v) = 0.001 * u": [2],
+            "h(u, v) = u * v\nh_du(u, v) = sqrt(-1.0 - u * u)": [2], "h(u, v) = u * v\nh_du(u, v) = v * sqrt(u - 3.0) / sqrt(u - 3.0)": [2],
         }
         for source, lines in cases.items():
             with self.subTest(source=source):
@@ -359,6 +360,7 @@ class Browser:
     def test_edits_outlive_a_reload(self):
         got = self.answer("reload")
         self.assertEqual(got["address"], f"?backend={self.backend}&preset=plate")
+        self.assertEqual(got["stored"], {"strataweave:source:own": "own", "strataweave:source:plate": "plate"})
         self.assertEqual(got["back"], {"preset": "plate", "kept": True, "status": got["back"]["status"], "address": got["address"]})
         self.assertRegex(got["back"]["status"], "^Compiled ")
         self.assertTrue(got["other"])
@@ -371,7 +373,25 @@ class Browser:
     def test_many_sliders_draw(self):
         got = self.answer("reload")
         self.assertEqual((got["many"]["count"], got["many"]["error"]), (30, False))
-        self.assertTrue(got["many"]["moved"])
+        at, r = got["many"]["at"], got["many"]["raw"]
+        self.assertEqual(len(set(at)), 30)
+        u = 2 * math.pi * np.arange(64) / 64
+        want = 0.02 * sum(k * np.sin((i + 1) * u) for i, k in enumerate(at))
+        seen = np.frombuffer(got["files"][r["name"]], "<f4").reshape(64, 64, 4)[..., 0]
+        np.testing.assert_allclose(seen, np.broadcast_to(want, (64, 64)), atol=2e-4 * float(np.abs(want).max()), rtol=0)
+
+    def test_keys_pressed_during_startup_cost_no_stored_work(self):
+        got = self.answer("startup")
+        for when in ("starting", "none", "recovering"):
+            with self.subTest(when=when):
+                g = got[when]
+                self.assertTrue(g["presses"])
+                self.assertEqual((g["stored"], g["text"], g["preset"]), (True, True, "own"))
+                if when == "none":                             # nothing can be drawn: the work can be read, not changed
+                    self.assertEqual((g["locked"], g["height"]), ([True] * 3, None))
+                    self.assertFalse(g["taken"])
+                else:
+                    self.assertEqual((g["locked"], g["stale"], g["height"], g["after"], g["reset"]), ([False] * 3, when == "recovering" or g["taken"], "h", True, True))
 
     def test_keyboard_names_and_layout(self):
         got = self.answer("editing")

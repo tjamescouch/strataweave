@@ -141,14 +141,15 @@ function uniforms() {
 const status = (text, bad = false) => { $("status").textContent = text; $("status").classList.toggle("error", bad); };
 let generation = 0, settled = 0, timer, queue = Promise.resolve(), programs = new Map();
 
-function schedule(delay = 180) {
+/** text: what to compile when it is not what the editor holds. */
+function schedule(delay = 180, text) {
   generation++;
   clearTimeout(timer);
   if (delay) status("Waiting for you to finish typing");
-  timer = setTimeout(() => { const mine = generation; queue = queue.then(() => mine === generation && compile(mine)); }, delay);
+  timer = setTimeout(() => { const mine = generation; queue = queue.then(() => mine === generation && compile(mine, text ?? editor.text)); }, delay);
 }
 
-async function compile(mine) {
+async function compile(mine, text) {
   let marks = [], fabric, linked;
   const stop = (text, more) => {
     marks.push(...more);
@@ -159,7 +160,7 @@ async function compile(mine) {
   const mark = (kind) => (e) => ({ kind, line: e.line, col: e.col, length: e.length, message: e.message });
   try {
     status("Compiling");
-    fabric = new Fabric(editor.text);
+    fabric = new Fabric(text);
     marks = fabric.warnings.map(mark("warning"));
     if (!fabric.ok) return stop(`${fabric.errors.length} error${fabric.errors.length > 1 ? "s" : ""} in the source`, fabric.errors.map(mark("error")));
     chooseHeights(fabric);
@@ -457,7 +458,7 @@ function watchSplit() {
 }
 
 // ---- start
-const editor = new Editor({ area: $("source"), back: $("back"), gutter: document.querySelector(".gutter"), list: $("diagnostics") }, () => { if (stock) save(); schedule(); });
+const editor = new Editor({ area: $("source"), back: $("back"), gutter: document.querySelector(".gutter"), list: $("diagnostics") }, () => { save(); schedule(); });
 for (const host of document.querySelectorAll("[data-slider]")) {
   const k = host.dataset.slider;
   sliders[k] = slider(host, k, SLIDERS[k], (v) => {
@@ -493,31 +494,34 @@ window.studio = {
   state: S, sliders, cam, editor, openPreset, setView, makeMap, benchmark, uniforms,
   get live() { return live; }, get backend() { return backend; }, get canvas() { return canvas; }, get clock() { return clock; },
   recompile: () => schedule(0),
-  async idle() { while (settled !== generation) await new Promise((r) => setTimeout(r, 10)); await queue; },
+  async idle() { while (starting) await new Promise((r) => setTimeout(r, 10)); await compiled(); },
 };
+let starting = true;
+async function compiled() { while (settled !== generation) await new Promise((r) => setTimeout(r, 10)); await queue; }
+// index.html has these inactive, and they stay so if the page cannot start: until the reader's stored work is in the editor, a key pressed there would replace it.
+function unlock() { editor.area.readOnly = false; for (const k of ["preset", "reset", "view", "height"]) $(k).disabled = false; }
 
 try {
   const res = await fetch("world_fabric.sel");
   if (!res.ok) throw new Error(`world_fabric.sel did not load (${res.status})`);
   stock = new Fabric(await res.text());
   if (!stock.ok) throw new Error(`world_fabric.sel does not compile: line ${stock.errors[0].line}: ${stock.errors[0].message}`);
-  await start(query.get("backend"));
   const first = Object.hasOwn(PRESETS, query.get("preset") ?? "") ? query.get("preset") : "silk";
   S.preset = first;
+  $("preset").value = first;
   editor.text = sourceOf(first);
+  await start(query.get("backend"));
   openPreset(first);
-  await window.studio.idle();
+  await compiled();
   if (!live && editor.text !== presetText(first, stock)) {      // an edit left half finished: show the preset behind it
-    const mine = editor.text;
-    editor.text = presetText(first, stock);
-    schedule(0);
-    await window.studio.idle();
-    editor.text = mine;
+    schedule(0, presetText(first, stock));
+    await compiled();
     schedule(0);
   }
+  unlock();
   requestAnimationFrame(frame);
 } catch (e) {
   console.error(e);
   $("backend").textContent = "Not running";
   status(String(e.message ?? e), true);
-}
+} finally { starting = false; }

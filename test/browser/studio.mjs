@@ -124,6 +124,7 @@ const MODES = {
     type(st, `-- mine\n${plate}`);
     await st.s.idle();
     out.address = st.win.location.search;
+    out.stored = Object.fromEntries(Object.entries(localStorage).filter(([k]) => k.startsWith("strataweave:")).map(([k, v]) => [k, v.includes("0.5 * ripple") ? "own" : v === `-- mine\n${plate}` ? "plate" : "?"]));
     const again = async () => {
       const { win, f } = st;
       await new Promise((r) => { f.onload = r; win.location.reload(); });
@@ -152,9 +153,9 @@ const MODES = {
     const names = Array.from({ length: 30 }, (_, i) => `k${i}`);
     type(st, `h(u, v, ${names.join(", ")}) = 0.02 * (${names.map((n, i) => `${n} * sin(${i + 1}.0 * u)`).join(" + ")})`);
     await st.s.idle();
-    const last = st.$("s-x-k29"), before = (await look(st)).pixels;
-    change(st, last, "8", "input");
-    out.many = { count: st.f.contentDocument.querySelectorAll("#extras input[type=range]").length, error: st.$("status").classList.contains("error"), moved: (await look(st)).pixels.some((v, i) => Math.abs(v - before[i]) > 8) };
+    // every slider at a place of its own, so that one wired to another's parameter shows in the heights
+    const at = names.map((n, i) => { const el = st.$(`s-x-${n}`); change(st, el, String(0.5 + 0.25 * i), "input"); return Number(el.value); });
+    out.many = { count: st.f.contentDocument.querySelectorAll("#extras input[type=range]").length, error: st.$("status").classList.contains("error"), at, raw: await raw(st, "many", 2, 64) };
     // a browser that refuses storage still edits
     Object.defineProperty(st.win, "localStorage", { get() { throw new Error("not allowed"); } });
     type(st, own.replace("0.34 *", "0.6 *"));
@@ -162,6 +163,66 @@ const MODES = {
     change(st, st.$("preset"), "silk"); await st.s.idle();
     change(st, st.$("preset"), "own"); await st.s.idle();
     out.refused = [st.$("source").value.includes("0.6 * ripple"), /^Compiled/.test(st.$("status").textContent)];
+    localStorage.clear();
+    return out;
+  },
+
+  /** Keys pressed while the page starts, when it cannot start, and while it draws the preset behind a half-finished edit: none may cost stored work. */
+  async startup() {
+    const key = (k) => `strataweave:source:${k}`, stored = () => Object.fromEntries(Object.entries(localStorage).filter(([k]) => k.startsWith("strataweave:")).map(([k, v]) => [k.slice(19), v]).sort());
+    const stock = (await open("preset=own", 700, 520)).$("source").value, silk = "-- my silk\nh(u, v) = 0.2 * sin(u)", whole = stock.replace("0.34 *", "0.5 *"), half = stock.replace("0.34 *", "0.34 * (");
+    const visit = async (own, { before = () => {}, during = () => {}, done }) => {
+      localStorage.clear();
+      localStorage.setItem(key("silk"), silk);
+      localStorage.setItem(key("own"), own);
+      const seeds = stored(), f = Object.assign(document.createElement("iframe"), { width: 700, height: 520, src: `/viewer/?backend=${job.backend}&preset=own` });
+      document.body.replaceChildren(f);
+      before(f.contentWindow);
+      const $ = (id) => f.contentDocument.getElementById(id);
+      let presses = 0, taken = false;
+      const press = () => {                                    // as a person would: what is read-only or disabled does not take it
+        const area = $("source");
+        if (taken || !area || !f.contentWindow.studio) return;
+        presses++;
+        during($);
+        area.focus();
+        const was = area.value;
+        f.contentDocument.execCommand("insertText", false, "x");
+        taken = area.value !== was;                            // one is enough, and more would put off the compiling for ever
+      };
+      await until("the page to start or give up", () => { press(); return done(f.contentWindow, $); });
+      const s = f.contentWindow.studio;
+      s.state.animate = false;
+      if (!s.live) press();
+      if (s.live) await s.idle();
+      // a key that gets in once the page is ready adds its letter, and that is all it may do
+      const text = $("source").value, intact = taken ? [...text].some((c, i) => c === "x" && text.slice(0, i) + text.slice(i + 1) === own) : text === own;
+      const got = { presses: presses > 0, taken, stored: JSON.stringify(stored()) === JSON.stringify({ ...seeds, own: text }), text: intact, preset: $("preset").value, locked: [$("source").readOnly, $("preset").disabled, $("reset").disabled], stale: !$("stale").hidden, height: s.live?.height ?? null };
+      if (s.live) {                                            // and then it is an editor again
+        $("source").focus();
+        $("source").setSelectionRange(0, 0);
+        f.contentDocument.execCommand("insertText", false, "-- typed\n");
+        got.after = localStorage.getItem(key("own")) === `-- typed\n${text}` && localStorage.getItem(key("silk")) === silk;
+        $("reset").click();
+        await s.idle();
+        got.reset = $("source").value === stock && localStorage.getItem(key("own")) === null && !s.live.linked.stock;
+      }
+      return got;
+    };
+    const live = (win) => win.studio?.live, out = {};
+    out.starting = await visit(whole, { done: live, before: (win) => {
+      const { GPU } = win, ask = GPU?.prototype.requestAdapter;      // a GPU that takes its time
+      if (ask) GPU.prototype.requestAdapter = async function (...a) { await sleep(300); return ask.apply(this, a); };
+    } });
+    out.none = await visit(whole, { done: (_, $) => $("backend")?.textContent === "Not running", before: (win) => {
+      Object.defineProperty(win.Navigator.prototype, "gpu", { value: undefined, configurable: true });
+      win.HTMLCanvasElement.prototype.getContext = () => null;
+    } });
+    let settled = 0;
+    out.recovering = await visit(half, { done: (win, $) => live(win) && /error/.test($("status").textContent) && ++settled > 5, during: ($) => {
+      if ($("source").value === half) return;
+      if (!$("preset").disabled) { $("preset").value = "plate"; $("preset").dispatchEvent(new ($("preset").ownerDocument.defaultView.Event)("change", { bubbles: true })); }
+    } });
     localStorage.clear();
     return out;
   },

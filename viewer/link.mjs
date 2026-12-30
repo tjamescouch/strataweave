@@ -15,19 +15,23 @@ export function heightChoices(fabric, view) {
   return all.map((e, i) => [score(e), i, e[0]]).sort((a, b) => b[0] - a[0] || b[1] - a[1]).filter(([s]) => view !== "terrain" || s >= 4).map(([, , n]) => n);
 }
 
-/** Whether two expressions have the same values, within 1e-6 of the largest, at points spread over the parameters' ranges. */
-function agree(graph, a, b, view) {
-  if (a === b) return true;
+/** Whether two expressions have the same values, within 1e-6 of the largest, at points spread over the parameters' ranges.
+    Where the derivative has a value the declared one must have one too; where it has none there is nothing to compare. */
+function agree(graph, derivative, declared, view) {
+  if (derivative === declared) return true;
   const n = 1000, env = {};
   let state = 1;
   const random = () => { state = Math.imul(state ^ (state >>> 15), 0x2c1b3c6d) + 0x9e3779b9 | 0; return ((state ^ (state >>> 13)) >>> 0) / 4294967296; };
-  for (const v of graph.variables([a, b])) {
+  for (const v of graph.variables([derivative, declared])) {
     const [lo, hi] = v === "@a" || v === "@b" ? (view === "terrain" ? [-TERRAIN_SPAN / 2, TERRAIN_SPAN / 2] : [0, 2 * Math.PI]) : { "@phase": [0, 40], "@seed": [0, 99], "@time": [0, 60] }[v] ?? extraRange(v).slice(1, 3);
     env[v] = Float64Array.from({ length: n }, () => lo + (hi - lo) * random());
   }
-  const [x, y] = graph.evaluate([a, b], env, n);
+  const [x, y] = graph.evaluate([derivative, declared], env, n);
   let gap = 0, largest = 0;
-  for (let i = 0; i < n; i++) if (Number.isFinite(x[i]) && Number.isFinite(y[i])) { gap = Math.max(gap, Math.abs(x[i] - y[i])); largest = Math.max(largest, Math.abs(x[i]), Math.abs(y[i])); }
+  for (let i = 0; i < n; i++) if (Number.isFinite(x[i])) {
+    if (!Number.isFinite(y[i])) return false;
+    gap = Math.max(gap, Math.abs(x[i] - y[i])); largest = Math.max(largest, Math.abs(x[i]), Math.abs(y[i]));
+  }
   return gap <= 1e-6 * largest;
 }
 
