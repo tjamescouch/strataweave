@@ -119,8 +119,7 @@ class TestBrowserCompiler(unittest.TestCase):
             for (n, args), values in zip(calls, got["values"], strict=True):
                 with self.subTest(function=n, kind=kind):
                     want = np.broadcast_to(DEFAULT_FABRIC.call(n, *map(np.array, args)), 200)
-                    # Python writes constants to 8 digits, and its values move by that much
-                    np.testing.assert_allclose(np.array(values, float), want, rtol=2e-6, atol=2e-6 * max(1.0, float(np.abs(want).max())))
+                    np.testing.assert_allclose(np.array(values, float), want, rtol=2e-6, atol=0)
 
     def test_programs_have_pythons_values_and_derivatives(self):
         args = samples(["u", "v"])
@@ -160,15 +159,39 @@ s_dv(u, v) = '[v] s(u, v)"""
                 p2, p1, m1, m2, exact = (np.array(v, float) for v in got["values"][5 * k:5 * k + 5])
                 np.testing.assert_allclose(exact, (8 * (p1 - m1) - (p2 - m2)) / (12 * eps[k]), atol=1e-6 * max(1.0, float(np.abs(exact).max())), rtol=1e-6)
 
-    def test_errors_say_where_and_why(self):
+    def test_both_compilers_refuse_the_same_programs_and_say_where_and_why(self):
         cases = {
             "h(u, v) = sin(u) *": ("expected an expression", 1), "h(u, v) = 2 * w": ("'w' is not defined", 1), "h(u, v) = tan(u)": ("'tan' is not defined", 1), "a = 1\nh(u, v) = h(v, u)": ("in terms of itself", 2),
             "h(u, v) = sin(u, v)": ("takes 1 argument", 1), "h(u, v) = '[w] u": ("cannot differentiate by 'w'", 1), "h(u, v) = 1.0 / 0.0": ("division by zero", 1), "h(u, v) = u\nh(u, v) = v": ("defined twice", 2),
             "h(u, v) = +[i] u": ("cannot lower the binder", 1), "h(u, v) = 2 u": ("not lowered", 1), "h(u, u) = u": ("listed twice", 1),
+            "k = 2.0\nh(u) = '[k] (k * u)": ("cannot differentiate by 'k'", 2), "h(u, v) = '[u, v] (u * v)": ("one variable at a time", 1), "h(u, v) = '[u] u^v": ("exponent is not a constant", 1),
+            "h(u, v) = '[u] (2.0^u)": ("exponent is not a constant", 1), "h(u, v) =\n  u\n  + sin(w)": ("'w' is not defined", 3), "f(x) = 1.0 / x\nh(u) = u + f(0.0)": ("division by zero", 2),
+            "h(u) = u / (1.0 - 1.0)": ("division by zero", 1), "h(u) = u + 0.0^-2": ("division by zero", 1), "h(u) = 1.0 / sin(0.0 * u)": ("division by zero", 1), "h(u) = u^1025": ("beyond 1024", 1),
+            "h(u) = u * 1e39": ("not a finite 32-bit number", 1), "h(u) = exp(1000.0) * u": ("not a finite 32-bit number", 1), "h(u) = sqrt(-1.0) * u": ("not a finite 32-bit number", 1), "a = b\nb = a": ("in terms of itself", 1),
+            "f(x) = g(x)\ng(x) = f(x)": ("in terms of itself", 1), "sin(x) = x": ("built-in function", 1), "h(u) = sin": ("needs an argument", 1), "f(x) = x\nh(u) = f": ("is a function", 2), "k = 1.0\nh(u) = k(u)": ("is a number", 2),
+            "h(u) = f(u) where f(x) = x": ("'where' is not lowered", 1), "u[i] = 2.0": ("only definitions", 1), "1.0 + 2.0": ("only definitions", 1), "h(u) = f -u": ("put a space after '-'", 1), "h(f) = f(2.0)": ("'f' is not defined", 1),
+            **{f"h(u, v) = u {op} v": (f"cannot lower the operator '{op}'", 1) for op in (">>", "&", "and", "or", "<", "<=", ">", ">=", "=", "!=", ".", "..")},
+            **{f"h(u, v) = {e}": ("cannot lower", 1) for e in ("not u", "u'", "||u||", "[u, v]", "(u, v)", "u[1]", "\\x. x", "?u", '"u"', "int[t: 0..1] t", "@[x] x", "min[x] x")},
         }
         for (src, (text, line)), got in zip(cases.items(), node(kind="diagnose", sources=list(cases)), strict=True):
             with self.subTest(source=src):
                 self.assertTrue(any(text in e["message"] and e["line"] == line for e in got["errors"]), got)
+                with self.assertRaises(Exception) as said:
+                    python_fabric(src)
+                self.assertIn(text, str(said.exception))
+                first = next(e for e in got["errors"] if text in e["message"])
+                self.assertRegex(str(said.exception), rf"^line {line}, col {first['col']}: ")
+                self.assertIn(src.split("\n")[line - 1], str(said.exception))
+
+    def test_both_compilers_take_the_same_programs(self):
+        sources = ["k = 2.0 * 3.0\nh(u, v) = k * u - v", "h(u, v) = k * u\nk = -m^2 + sin(1.0)\nm = f(0.5)\nf(x) = x / 3.0", "h(u, v) = '[u] (u^-2 * v)", "h(u, v) = ('[u] u^(1.0 + 2.0)) + u^v",
+                   "h(u, v) = g(v, u)\ng(a, b) = '[a] f(b, a)\nf(a, b) = a * b^5", "k = 3.0\nh(k, v) = '[k] (k * k * v)", "h(lambda, in) = lambda * in ** 3", "h(u, v) = (u - u) / v + u^0", "h(u, v) = 0.1 * u^0.5 - -v"]
+        u, v = np.random.default_rng(2).uniform(0.2, 2.0, (2, 50))
+        for src in sources:
+            with self.subTest(source=src):
+                got = node(kind="evaluate", source=src, calls=[["h", [u.tolist(), v.tolist()]]])
+                self.assertEqual(got["errors"], [])
+                np.testing.assert_allclose(got["values"][0], np.broadcast_to(python_fabric(src).call("h", u, v), 50), rtol=1e-12)
 
     def test_a_false_gradient_is_reported_and_parameters_become_sliders(self):
         got = node(kind="link", source="h(u, v, k, phase) = k * u * v + phase\nh_du(u, v, k, phase) = k * u\nh_dv(u, v, k, phase) = k * u", stock=WORLD, view="weave", height="h")

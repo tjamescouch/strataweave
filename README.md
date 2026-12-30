@@ -69,7 +69,7 @@ PYTHONPATH=src python3 -m unittest discover -s test
 ```
 
 - The browser's parser gives the Python parser's syntax trees, and every function of `world_fabric.sel` gives Python's values.
-- Every declared derivative but `caustic_curl_x` and `caustic_laplacian` matches fourth-order finite differences.
+- Every declared derivative matches fourth-order finite differences and, value by value, a complex step. The C++ source compiles alone and gives NumPy's values.
 - Every preset compiles and draws in Chrome on WebGPU and on WebGL2. Heights, slopes and normals read back from the GPU match Python's.
 - PNG and EXR files read back with OpenCV match `synthesize_building_surface` and `synthesize_tileable_textures`.
 - Typing, errors, rejected shaders, a lost GPU, every slider, keyboard use and control names.
