@@ -243,6 +243,10 @@ const MODES = {
     early.then = [$("preset").value, $("source").value.includes("plate_height"), s.live.height];
     await s.openPreset("silk"); await s.idle();
     early.kept = $("source").value === silk && JSON.stringify(stored()) === JSON.stringify(seeds);
+    early.unknown = [];
+    const was = JSON.stringify([s.state, win.location.search, $("source").value]);
+    for (const k of ["nonesuch", "toString"]) try { await s.openPreset(k); } catch (e) { early.unknown.push(e.message); }
+    early.unchanged = JSON.stringify([s.state, win.location.search, $("source").value]) === was;
     out.early = { ...early, refused };
     localStorage.clear();
     return out;

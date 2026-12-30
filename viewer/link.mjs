@@ -32,7 +32,7 @@ function agree(graph, derivative, declared, view) {
   let gap = 0, largest = 0;
   const compare = (p, q) => { gap = Math.max(gap, Math.abs(p - q)); largest = Math.max(largest, Math.abs(p), Math.abs(q)); };
   const far = [];
-  for (let i = 0; i < n; i++) if (Math.abs(x[i] - y[i]) <= 1e-6 * Math.abs(x[i])) compare(x[i], y[i]); else far.push(i);      // not so for NaN
+  for (let i = 0; i < n; i++) if (Number.isFinite(x[i]) && Math.abs(x[i] - y[i]) <= 1e-6 * Math.abs(x[i])) compare(x[i], y[i]); else far.push(i);
   if (far.length) {
     const [[xm, xe], [ym, ye]] = graph.evaluateWide([derivative, declared], Object.fromEntries(Object.entries(env).map(([k, v]) => [k, Float64Array.from(far, (i) => v[i])])), far.length);
     for (let i = 0; i < far.length; i++) {

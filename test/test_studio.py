@@ -227,6 +227,17 @@ s_dv(u, v) = '[v] s(u, v)"""
             with self.subTest(source=source):
                 self.assertEqual([w["line"] for w in node(kind="link", source=source, stock=WORLD, view="terrain", height="t_height")["warnings"]], lines)
 
+    def test_a_false_gradient_is_reported_where_the_true_one_overflows(self):
+        cases = [("terrain", "t_height", f"t_height(x, z) = {h}\nt_dx(x, z) = {d}") for h, d in (
+            ("exp(x)", "0.0 - exp(x)"), ("exp(x)", "cos(x)"), ("exp(x)", "2.0 * exp(x)"), ("exp(x)", "exp(-x)"), ("exp(x) * z", "exp(x) * x"), ("exp(-x)", "exp(-x)"), ("exp(2.0 * x)", "exp(2.0 * x)"))]
+        cases += [("weave", "h", f"h(u, v) = {h}\nh_du(u, v) = {d}") for h, d in (("exp(150.0 * u)", "cos(u)"), ("exp(150.0 * u)", "-150.0 * exp(150.0 * u)"), ("exp(150.0 * u)", "0.0 * u"))]
+        for view, height, source in cases:
+            with self.subTest(source=source):
+                self.assertEqual([w["line"] for w in node(kind="link", source=source, stock=WORLD, view=view, height=height)["warnings"]], [2])
+        for right in ("exp(x)", "exp(0.5 * x)^2", "exp(x - z) * exp(z)", "1.0 / exp(-x)"):
+            with self.subTest(right=right):
+                self.assertEqual(node(kind="link", source=f"t_height(x, z) = exp(x)\nt_dx(x, z) = {right}", stock=WORLD, view="terrain", height="t_height")["warnings"], [])
+
     def test_every_parameter_becomes_a_slider(self):
         names = [f"k{i}" for i in range(200)]
         source = f"h(u, v, {', '.join(names)}) = sin(u) * ({' + '.join(f'{n} * cos({i}.0 * v)' for i, n in enumerate(names))})"
@@ -559,7 +570,8 @@ class Browser:
                     self.assertEqual(g["first"], [True] * 9)          # the editor, two menus, Restore, and the view with its four buttons
                     self.assertEqual((g["locked"], g["stale"], g["height"], g["after"], g["reset"]), ([False] * 9, when == "recovering" or g["taken"], "h", True, True))
 
-        self.assertEqual(got["early"], {"empty": True, "first": [True] * 9, "then": ["plate", True, "plate_height"], "kept": True, "refused": None})
+        self.assertEqual(got["early"], {"empty": True, "first": [True] * 9, "then": ["plate", True, "plate_height"], "kept": True, "refused": None,
+                                        "unknown": ["there is no preset 'nonesuch'", "there is no preset 'toString'"], "unchanged": True})
 
     def test_two_tabs_do_not_replace_each_others_edits_unasked(self):
         got = self.answer("tabs")

@@ -552,6 +552,7 @@ window.studio = {
   recompile: () => schedule(0),
   /** Before the page has started there is no source to open, so this waits. */
   async openPreset(key) {
+    if (!Object.hasOwn(PRESETS, key)) throw new Error(`there is no preset '${key}'`);
     if (starting) await started;
     if (!backend) throw new Error("the studio is not running");
     openPreset(key);
