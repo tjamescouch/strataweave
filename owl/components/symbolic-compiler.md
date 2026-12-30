@@ -11,12 +11,14 @@ symbolic partial differentiator and multi-target scalar code generator for parse
 
 ## capabilities
 
-- inline helper function calls inside derivative bodies by substituting formal parameters with call arguments before differentiating
-- expand first-order and nested higher-order `'[var]` gradient binders into exact closed-form algebraic trees via sum, difference, product, quotient, constant-power, and chain rules (`sin`, `cos`, `exp`, `sqrt`)
-- fold trivial zero and unit identities (`0 + x`, `x - 0`, `0 * x`, `1 * x`) and expand small integer exponents (`x^2`, `x^3`) into direct multiplications
-- detect and warn when a user-declared `_du` or `_dv` function disagrees numerically with the true symbolic partial derivative of its companion height function, and automatically expose extra user-declared scalar parameters as live UI sliders
-- emit standalone `sel_<name>` source modules for five targets: C++/Metal inline functions, WebGL2 `#version 300 es` functions, WebGPU WGSL `fn` modules, JavaScript ES modules, and vectorized NumPy functions, verified numerically across Python, Node ES modules, and headless Chrome WebGPU/WebGL2 shaders
-- symbolically differentiate non-constant exponents and integral/argmin binders [partial: symbolic differentiation supports +, -, *, /, constant numeric powers, user function calls, nested grad binders, and unary sin/cos/exp/sqrt; other operators or binders report a clean line-and-column diagnostic]
+- expand first-order and nested `'[var]` gradient binders into closed form by the sum, difference, product, quotient, constant-power, and chain rules
+- resolve definitions in any order, and each name in this order: parameter or gradient variable first, constant second
+- fold zero and unit identities (`0 + x`, `x - 0`, `0 * x`, `1 * x`)
+- emit `sel_<name>` source for C++/Metal, WebGL2, WebGPU, and JavaScript, and evaluate in NumPy; the browser compiler emits WebGL2, WebGPU, and JavaScript
+- compile and evaluate the emitted C++/Metal source in the tests [not-implemented: no test runs a C++ or Metal compiler]
+- differentiate a power whose exponent varies, and integral or argmin binders [not-implemented: refused by name; the supported operations are in [constraints](../constraints.md#pure-selection-calculus-authoring)]
+- turn every scalar parameter that is not a coordinate, `phase`, `seed`, or `time` into a slider, up to `12`
+- warn when a declared `<height>_du`, `_dv`, `_dx`, or `_dz` is not the derivative of its height [partial: the check compares simplified expressions, so a correct gradient written another way, `2*u + 2*v` for `(u + v)^2`, is also called wrong]
 - optimize material parameters (`@`) via reverse-mode differentiation through the symbolic surface and PBR normal pipeline to fit a target height or normal photograph [not-implemented: inverse material parameter fitting (@) matching a reference normal/height photo via differentiable .sel rendering]
 
 ## interfaces
@@ -31,6 +33,11 @@ depends on:
 
 ## invariants
 
-- emitted target code contains zero unexpanded `'[var]` gradient binders, zero runtime finite-difference stencil calls, and zero `dFdx`/`dFdy`/`fwidth` screen-space derivative approximations
-- every function defined in [world-fabric](world-fabric.md) evaluates to matching values across Python NumPy, JavaScript ES modules (`rtol <= 2e-6`), and WebGPU/WebGL2 GPU render targets
-- symbolic derivatives agree with fourth-order central finite differences within `1e-6` relative tolerance across all declared terrain, weave, silk, caustic, and architectural surfaces
+- a constant or gradient means the same inside a called function as in the definition it is written in, whatever the caller's names or arguments
+- emitted code contains no `'[var]` binder, no finite-difference stencil, and no `dFdx`, `dFdy`, or `fwidth`
+- every declared derivative agrees with fourth-order central differences within `1e-6` of `max(1, largest derivative)`; largest measured is `2e-10` for slopes and `9e-10` for the caustic laplacian [partial: the tests leave out `caustic_curl_x` and `caustic_laplacian`]
+- each of the `61` functions of [world-fabric](world-fabric.md) has the same value in JavaScript as in NumPy within `2e-6` of `max(1, largest value)`; agreement on the gpu is in [webgpu-fabric-studio](webgpu-fabric-studio.md#invariants)
+- a constant reaches each target with all the precision the target holds [partial: Python writes `8` significant digits, which causes the difference above; the browser writes `9` in shaders and all of them in JavaScript]
+- both compilers refuse, with the line and column: an undefined name, a wrong number of arguments, a repeated definition or parameter, a recursive definition, a literal division by zero, a varying exponent under a gradient, and any binder but the gradient [partial: the browser does; Python refuses recursion, varying exponents, and binders without a line, keeps the last of two definitions, and meets the rest only as a raw Python error, some of them at the first call]
+- both compilers accept the same programs [partial: only the browser takes `k = 2.0 * 3.0` as a constant and differentiates `x^-2`; only Python takes other NumPy functions such as `tan`]
+- `'[k] f`, where `k` is not a parameter of the enclosing function [unclear: is it an error, as in the browser, or the derivative by the constant `k`, `0` when there is none, as in Python?]

@@ -7,7 +7,7 @@ procedural differential surfaces, analytical bump normals, architectural weaves,
 - [world-fabric](components/world-fabric.md) - pure mathematical surface equations for terrain, ocean waves, weaves, caustics, skies, flora, and architectural materials
 - [sel-parser](components/sel-parser.md) - lexical scanner and pratt parser producing immutable syntax trees across python and browser javascript
 - [symbolic-compiler](components/symbolic-compiler.md) - symbolic partial differentiator and multi-target expression code generator
-- [texture-synthesizer](components/texture-synthesizer.md) - biome and architectural map baker producing tileable albedos, heights, OpenGL `+Y` unit normals, and skyboxes
+- [texture-synthesizer](components/texture-synthesizer.md) - biome and architectural map baker producing tileable albedos, heights, unit normals, and skyboxes
 - [webgpu-fabric-studio](components/webgpu-fabric-studio.md) - zero-backend browser studio for live selection calculus shader authoring, 3d pbr preview, and strip-streamed png/exr export
 
 ## behaviors
