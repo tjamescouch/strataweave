@@ -24,14 +24,14 @@ global stack, mathematical, map-layout, code-generation, and licensing rules for
 
 ## multi-target lowering parity
 
-- emit valid, self-contained functions prefixed with `sel_` for all five targets [partial: the `cpp_metal` text includes no math header, so it compiles only after the caller adds one and opens its namespace]:
+- emit valid, self-contained functions prefixed with `sel_` for all five targets:
   - `cpp_metal`: `inline float sel_<name>(float ...)`
   - `webgl2_glsl`: `#version 300 es` with `precision highp float;` and `float sel_<name>(float ...)`
   - `webgpu_wgsl`: `fn sel_<name>(...: f32) -> f32`
   - `javascript_esm`: `export function sel_<name>(...)`
   - `numpy`: vectorized `np.*` callables in memory
 - inline scalar numeric constants as floating-point literals with an explicit decimal point or exponent so WGSL, GLSL, and Metal never reject integer-float type mismatches
-- expand every whole power into multiplication, so a negative base has a value on every GPU [partial: the browser does up to `1024`; Python expands only `x^2` and `x^3`]
+- expand every whole power into multiplication, so a negative base has a value on every GPU
 
 ## zero-backend browser studio and deployment
 

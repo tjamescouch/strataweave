@@ -76,6 +76,13 @@ class ParseError(Exception):
         return format_error(self.msg, self.tok.line, self.tok.col, self.src_line)
 
 
+def _at(node, tok: Token):
+    """Remember where a node came from, beside its fields: trees still compare by value."""
+    if not hasattr(node, "pos"):
+        object.__setattr__(node, "pos", (tok.line, tok.col))
+    return node
+
+
 OP_BINDERS = {"@": "argmin", "@+": "argmax", "_": "min", "^": "max", "%": "soft",
               "%-": "softmax", "+": "sum", "*": "prod", "'": "grad"}
 KW_BINDERS = frozenset({"int", "all", "any"})
@@ -190,6 +197,10 @@ class Parser:
                 raise self.error(f"unexpected {t.describe()}; expected end of statement")
 
     def statement(self):
+        t = self.peek()
+        return _at(self._statement(), t)
+
+    def _statement(self):
         t = self.peek()
         if t.kind == "NAME" and self.peek(1).is_kw("via"):
             return self.strategy()
@@ -318,12 +329,13 @@ class Parser:
             self.i = save
 
     def where_def(self):
+        t = self.peek()
         lhs = self.try_lhs()
         if lhs is None or not self.peek().is_op("="):
             raise self.error("expected a definition (name = ...) after 'where'")
         self.advance()
         name, params, index = lhs
-        return N.Def(name, params, index, self.expr(0))
+        return _at(N.Def(name, params, index, self.expr(0)), t)
 
     def strategy(self):
         target = self.advance().value
@@ -473,6 +485,14 @@ class Parser:
         return 0, None
 
     def led(self, left, lbp: int, action: str):
+        t = self.peek()
+        e = self._led(left, lbp, action)
+        # a call is where its name is; anything else is where its operator is
+        if action == "call" and hasattr(left, "pos"):
+            object.__setattr__(e, "pos", left.pos)
+        return _at(e, t)
+
+    def _led(self, left, lbp: int, action: str):
         if action == "juxt":
             return N.App(left, self.expr(JUXT_BP))
         t = self.advance()
@@ -502,6 +522,10 @@ class Parser:
         raise AssertionError(action)
 
     def nud(self):
+        t = self.peek()
+        return _at(self._nud(), t)
+
+    def _nud(self):
         kind = self.binder_kind()
         if kind:
             return self.binder(kind)
