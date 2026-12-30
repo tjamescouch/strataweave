@@ -15,9 +15,9 @@ async function until(what, test, ms = 90000) {
   }
 }
 
-async function open(query, w, h) {
+async function open(query, w, h, beside = false) {
   const f = Object.assign(document.createElement("iframe"), { width: w, height: h, src: `/viewer/?backend=${job.backend}&${query}` });
-  document.body.replaceChildren(f);
+  if (beside) document.body.append(f); else document.body.replaceChildren(f);
   await new Promise((r) => { f.onload = r; });
   const win = f.contentWindow, $ = (id) => f.contentDocument.getElementById(id);
   win.addEventListener("error", (e) => errors.push(e.message));
@@ -32,6 +32,7 @@ async function open(query, w, h) {
   await s.idle();
   return { f, win, $, s };
 }
+const type = ({ $, win }, text) => { $("source").value = text; $("source").dispatchEvent(new win.Event("input", { bubbles: true })); };
 const show = async ({ s }, key) => { s.openPreset(key); await s.idle(); };
 const change = ({ win }, el, value, type = "change") => { if (value !== null) el.value = value; el.dispatchEvent(new win.Event(type, { bubbles: true })); };
 
@@ -115,7 +116,7 @@ const MODES = {
 
   /** What is typed is still there after a reload, whether or not it compiles, and goes when the preset is restored. */
   async reload() {
-    const type = ({ $, win }, text) => { $("source").value = text; $("source").dispatchEvent(new win.Event("input", { bubbles: true })); }, out = {};
+    const out = {};
     let st = await open("preset=own", 700, 520);
     const own = st.$("source").value, half = own.replace("0.34 *", "0.34 * (");
     type(st, own.replace("0.34 *", "0.5 *"));
@@ -172,6 +173,7 @@ const MODES = {
   async startup() {
     const key = (k) => `strataweave:source:${k}`, stored = () => Object.fromEntries(Object.entries(localStorage).filter(([k]) => k.startsWith("strataweave:")).map(([k, v]) => [k.slice(19), v]).sort());
     const stock = (await open("preset=own", 700, 520)).$("source").value, silk = "-- my silk\nh(u, v) = 0.2 * sin(u)", whole = stock.replace("0.34 *", "0.5 *"), half = stock.replace("0.34 *", "0.34 * (");
+    const locks = ($) => [$("source").readOnly, ...["preset", "reset", "view", "height"].map((id) => $(id).matches(":disabled")), ...[...$("view").querySelectorAll("input")].map((i) => i.matches(":disabled"))];
     const visit = async (own, { before = () => {}, during = () => {}, done }) => {
       localStorage.clear();
       localStorage.setItem(key("silk"), silk);
@@ -180,11 +182,12 @@ const MODES = {
       document.body.replaceChildren(f);
       before(f.contentWindow);
       const $ = (id) => f.contentDocument.getElementById(id);
-      let presses = 0, taken = false;
+      let presses = 0, taken = false, first;
       const press = () => {                                    // as a person would: what is read-only or disabled does not take it
         const area = $("source");
         if (taken || !area || !f.contentWindow.studio) return;
         presses++;
+        first ??= locks($);
         during($);
         area.focus();
         const was = area.value;
@@ -198,7 +201,7 @@ const MODES = {
       if (s.live) await s.idle();
       // a key that gets in once the page is ready adds its letter, and that is all it may do
       const text = $("source").value, intact = taken ? [...text].some((c, i) => c === "x" && text.slice(0, i) + text.slice(i + 1) === own) : text === own;
-      const got = { presses: presses > 0, taken, stored: JSON.stringify(stored()) === JSON.stringify({ ...seeds, own: text }), text: intact, preset: $("preset").value, locked: [$("source").readOnly, $("preset").disabled, $("reset").disabled], stale: !$("stale").hidden, height: s.live?.height ?? null };
+      const got = { presses: presses > 0, first, taken, stored: JSON.stringify(stored()) === JSON.stringify({ ...seeds, own: text }), text: intact, preset: $("preset").value, locked: locks($), stale: !$("stale").hidden, height: s.live?.height ?? null };
       if (s.live) {                                            // and then it is an editor again
         $("source").focus();
         $("source").setSelectionRange(0, 0);
@@ -224,6 +227,51 @@ const MODES = {
       if ($("source").value === half) return;
       if (!$("preset").disabled) { $("preset").value = "plate"; $("preset").dispatchEvent(new ($("preset").ownerDocument.defaultView.Event)("change", { bubbles: true })); }
     } });
+    // a script that asks for a preset before the built-in source is there
+    localStorage.clear();
+    for (const k of ["silk", "own"]) localStorage.setItem(key(k), silk);
+    const f = Object.assign(document.createElement("iframe"), { width: 700, height: 520, src: `/viewer/?backend=${job.backend}&preset=own` });
+    document.body.replaceChildren(f);
+    const win = f.contentWindow, get = win.fetch, $ = (id) => f.contentDocument.getElementById(id), seeds = stored();
+    win.fetch = async (...a) => { await sleep(300); return get.apply(win, a); };
+    const s = await until("the studio", () => win.studio);
+    let refused = null;
+    try { s.openPreset("plate")?.catch((e) => { refused = e.message; }); } catch (e) { refused = e.message; }
+    const early = { empty: $("source").value === "", first: locks($) };
+    await s.idle();
+    s.state.animate = false;
+    early.then = [$("preset").value, $("source").value.includes("plate_height"), s.live.height];
+    await s.openPreset("silk"); await s.idle();
+    early.kept = $("source").value === silk && JSON.stringify(stored()) === JSON.stringify(seeds);
+    out.early = { ...early, refused };
+    localStorage.clear();
+    return out;
+  },
+
+  /** Two tabs on one preset: neither replaces what the other stored without the reader's word. */
+  async tabs() {
+    localStorage.clear();
+    const a = await open("preset=own", 500, 520), b = await open("preset=own", 500, 520, true), stock = a.$("source").value, out = {};
+    const text = (n) => `-- ${n}\n${stock}`, kept = (k = "own") => localStorage.getItem(`strataweave:source:${k}`), told = (st) => !!st.$("elsewhere") && !st.$("elsewhere").hidden;
+    const now = () => ({ told: [told(a), told(b)], a: a.$("source").value.split("\n")[0], b: b.$("source").value.split("\n")[0], kept: kept()?.split("\n")[0] ?? null });
+    const settle = async () => { await sleep(200); await a.s.idle(); await b.s.idle(); return now(); };      // a storage event takes a moment
+    await show(b, "plate"); await show(b, "own");           // seen here, never edited
+    type(a, text("a1")); out.other = await settle();
+    type(b, text("b1")); out.typed = await settle();
+    b.$("reset").click(); out.reset = await settle();
+    type(b, text("b2")); await show(b, "plate"); out.away = await settle();
+    await show(b, "own"); out.back = await settle();
+    if (!b.$("keep-mine")) return out;
+    b.$("keep-mine").click(); out.mine = await settle();
+    a.$("use-other").click(); out.theirs = await settle();
+    type(a, text("a2")); type(a, text("b2")); out.same = await settle();       // changed and changed back
+    a.$("reset").click(); out.removed = await settle();
+    b.$("use-other").click(); out.agreed = await settle();
+    out.stock = b.$("source").value === stock;
+    await show(a, "plate");
+    const plate = `-- a\n${a.$("source").value}`;
+    type(a, plate); await settle();
+    await show(b, "plate"); out.plate = [told(b), b.$("source").value === plate, kept("plate") === plate];
     localStorage.clear();
     return out;
   },
@@ -486,13 +534,19 @@ ${names.map((f, i) => `  if (U.v[0].x < ${i}.5) { return vec4f(sel_${f}(${args(f
     if (first === "WebGPU") {
       // Chrome reports destroy() as deliberate, so stand in for the callback a real loss makes
       const b = win.studio.backend, lost = b.onLost;
+      if (job.broken) {
+        type({ $, win }, job.compiled); await win.studio.idle();
+        if (job.view) { win.studio.setView(job.view); }
+        type({ $, win }, job.broken); await win.studio.idle();
+      }
       b.gone = true;
       lost("test loss");
-      await until("the fallback", () => win.studio.live && win.studio.backend !== b);
+      await until("the fallback", () => win.studio.live && win.studio.backend !== b, 20000);
+      if (job.broken) await until("the errors of the edit", () => /error/.test($("status").textContent));
       await win.studio.idle();
     }
     win.studio.state.animate = false;
-    return { first, then: $("backend").textContent, status: $("status").textContent, bad: $("status").classList.contains("error"), deviation: (await look({ s: win.studio })).deviation };
+    return { first, text: $("source").value, kept: localStorage.getItem("strataweave:source:plate"), stale: !$("stale").hidden, height: win.studio.live.height, source: win.studio.live.fabric.source, then: $("backend").textContent, status: $("status").textContent, bad: $("status").classList.contains("error"), deviation: (await look({ s: win.studio })).deviation };
   },
 
   /** Frames shown over three seconds with the camera or the surface moving, and the time to draw one. */

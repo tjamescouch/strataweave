@@ -44,6 +44,8 @@ main { flex: 1; min-height: 0; display: grid; grid-template-columns: var(--split
 #back .c { color: #8b96a1; } #back .d { color: var(--accent); } #back .n { color: #9fd0a8; } #back .f { color: #8fc4dd; }
 u.error { text-decoration: underline wavy var(--error); } u.warning { text-decoration: underline wavy var(--warn); }
 .error { color: var(--error); } .warning { color: var(--warn); }
+#elsewhere { padding: 7px 12px; border-top: 1px solid var(--line); }
+#elsewhere p { margin: 0 0 7px; color: var(--warn); }
 #status { padding: 7px 12px; border-top: 1px solid var(--line); color: var(--dim); }
 #status.error { color: var(--error); }
 #diagnostics { margin: 0; padding: 0 6px 6px; list-style: none; max-height: 160px; overflow: auto; }

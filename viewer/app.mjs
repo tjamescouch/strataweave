@@ -237,13 +237,31 @@ function showCode() { if ($("generated").open && live) $("code").textContent = c
 // ---- presets
 // The reader's edits stay in this browser, one entry to a preset. A browser that stores nothing still keeps them until the page closes.
 const place = (key) => `strataweave:source:${key}`;
-function saved(key) { try { return localStorage.getItem(place(key)); } catch { return null; } }
+const known = new Map();      // what this tab last read or wrote there, null for nothing: another tab may have written since
+function saved(key) { try { return localStorage.getItem(place(key)); } catch { return undefined; } }
 function save() {
+  if (changedElsewhere()) return;
+  const text = editor.text === presetText(S.preset, stock) ? null : editor.text;
   try {
-    if (editor.text === presetText(S.preset, stock)) localStorage.removeItem(place(S.preset)); else localStorage.setItem(place(S.preset), editor.text);
+    if (text === null) localStorage.removeItem(place(S.preset)); else localStorage.setItem(place(S.preset), text);
+    known.set(S.preset, text);
   } catch { /* full, or not allowed */ }
 }
-const sourceOf = (key) => buffers.get(key) ?? saved(key) ?? presetText(key, stock);
+/** Whether another tab has stored something else for this preset. Until the reader chooses, they are told and nothing is stored over it. */
+function changedElsewhere() {
+  const now = saved(S.preset);
+  if (now !== undefined && (now ?? presetText(S.preset, stock)) === editor.text) known.set(S.preset, now);
+  const changed = now !== undefined && now !== known.get(S.preset);
+  $("elsewhere").hidden = !changed;
+  return changed;
+}
+/** The text for a preset: this tab's own where it is not what was stored, or else what is stored now. */
+function sourceOf(key) {
+  const now = saved(key), mine = buffers.get(key);
+  if (mine !== undefined && (now === undefined || mine !== (known.get(key) ?? presetText(key, stock)))) return mine;
+  known.set(key, now ?? null);
+  return now ?? presetText(key, stock);
+}
 function setView(view) {
   const changed = S.view !== view;
   S.view = view;
@@ -260,6 +278,7 @@ function openPreset(key) {
   Object.assign(S, rest);
   [sliders.azimuth.value, sliders.elevation.value] = light;
   editor.text = sourceOf(key);
+  changedElsewhere();
   query.set("preset", key);
   history.replaceState(null, "", `?${query}${location.hash}`);      // so that a reload comes back here
   S.view = p.view;
@@ -438,11 +457,19 @@ async function start(prefer) {
   backend = null;
   throw new Error(`No GPU backend: ${reasons.join("; ")}`);
 }
+/** Compiles what the editor holds. If nothing is drawn and that does not compile, draws one of these first, without putting it in the editor. */
+async function compileOver(...behind) {
+  schedule(0);
+  await compiled();
+  for (const text of behind) if (!live) { schedule(0, text); await compiled(); }
+  if (live?.fabric.source !== editor.text) schedule(0);
+}
 async function recover(name, why) {
+  const was = live;
   live = null;
   $("backend").textContent = `${name} stopped`;
   status(`${why}. Restarting`, true);
-  try { await start("webgl2"); $("backend").textContent += ` (${name} stopped: ${why})`; schedule(0); } catch (e) { status(e.message, true); }
+  try { await start("webgl2"); $("backend").textContent += ` (${name} stopped: ${why})`; await compileOver(...(was?.view === S.view ? [was.fabric.source] : []), presetText(S.preset, stock)); } catch (e) { status(e.message, true); }
 }
 
 function watchCanvas() {
@@ -482,6 +509,8 @@ function watchSplit() {
 }
 
 // ---- start
+let starting = true, begun;
+const started = new Promise((r) => { begun = r; });
 const editor = new Editor({ area: $("source"), back: $("back"), gutter: document.querySelector(".gutter"), list: $("diagnostics") }, () => { save(); schedule(); });
 for (const host of document.querySelectorAll("[data-slider]")) {
   const k = host.dataset.slider;
@@ -501,6 +530,9 @@ $("biome").append(...Object.entries(BIOMES).map(([k, b]) => new Option(b.label, 
 $("material").append(new Option("None: use the biome palette", "biome"), ...Object.entries(SURFACES).map(([k, s]) => new Option(`${s.label}, ${s.tile} m tile`, k)));
 $("preset").addEventListener("change", (e) => openPreset(e.target.value));
 $("reset").addEventListener("click", () => { buffers.delete(S.preset); editor.text = presetText(S.preset, stock); buffers.set(S.preset, editor.text); save(); S.height = PRESETS[S.preset].height; schedule(0); });
+$("use-other").addEventListener("click", () => { buffers.delete(S.preset); editor.text = sourceOf(S.preset); changedElsewhere(); schedule(0); editor.area.focus(); });
+$("keep-mine").addEventListener("click", () => { known.set(S.preset, saved(S.preset)); save(); editor.area.focus(); });
+addEventListener("storage", () => { if (backend && !starting) changedElsewhere(); });
 $("view").addEventListener("change", (e) => { setView(e.target.value); schedule(0); });
 $("height").addEventListener("change", (e) => { S.height = e.target.value; schedule(0); });
 for (const k of ["biome", "material"]) $(k).addEventListener("change", (e) => { S[k] = e.target.value; dirty = true; });
@@ -515,12 +547,17 @@ $("save-code").addEventListener("click", () => live && download(new Blob([code()
 watchSplit();
 
 window.studio = {
-  state: S, sliders, cam, editor, openPreset, setView, makeMap, benchmark, uniforms,
+  state: S, sliders, cam, editor, setView, makeMap, benchmark, uniforms,
   get live() { return live; }, get backend() { return backend; }, get canvas() { return canvas; }, get clock() { return clock; },
   recompile: () => schedule(0),
-  async idle() { while (starting) await new Promise((r) => setTimeout(r, 10)); await compiled(); },
+  /** Before the page has started there is no source to open, so this waits. */
+  async openPreset(key) {
+    if (starting) await started;
+    if (!backend) throw new Error("the studio is not running");
+    openPreset(key);
+  },
+  async idle() { await started; await compiled(); },
 };
-let starting = true;
 async function compiled() { while (settled !== generation) await new Promise((r) => setTimeout(r, 10)); await queue; }
 // index.html has these inactive, and they stay so if the page cannot start: until the reader's stored work is in the editor, a key pressed there would replace it.
 function unlock() { editor.area.readOnly = false; for (const k of ["preset", "reset", "view", "height"]) $(k).disabled = false; }
@@ -536,16 +573,11 @@ try {
   editor.text = sourceOf(first);
   await start(query.get("backend"));
   openPreset(first);
-  await compiled();
-  if (!live && editor.text !== presetText(first, stock)) {      // an edit left half finished: show the preset behind it
-    schedule(0, presetText(first, stock));
-    await compiled();
-    schedule(0);
-  }
+  await compileOver(presetText(first, stock));
   unlock();
   requestAnimationFrame(frame);
 } catch (e) {
   console.error(e);
   $("backend").textContent = "Not running";
   status(String(e.message ?? e), true);
-} finally { starting = false; }
+} finally { starting = false; begun(); }

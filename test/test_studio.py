@@ -211,6 +211,22 @@ s_dv(u, v) = '[v] s(u, v)"""
             with self.subTest(source=source):
                 self.assertEqual([w["line"] for w in node(kind="link", source=source, stock=WORLD, view="weave", height="h")["warnings"]], lines)
 
+    def test_a_gradient_too_large_to_hold_is_not_called_false(self):
+        """Numbers past the largest a computer holds still have a value; the root of a negative number has none."""
+        h = "t_height(x, z) = 1.0 / (1.0 + exp(-x))\n"
+        cases = {
+            h + "t_dx(x, z) = exp(x) / (1.0 + exp(x))^2": [], h + "t_dx(x, z) = exp(-x) / (1.0 + exp(-x))^2": [], h + "t_dx(x, z) = 1.0 / (exp(x) + 2.0 + exp(-x))": [],
+            h + "t_dx(x, z) = 1.001 * exp(x) / (1.0 + exp(x))^2": [2], h + "t_dx(x, z) = exp(x) / (1.0 + exp(x))^2 + 1e-9 * sqrt(-1.0 - exp(x))": [2],
+            h + "t_dx(x, z) = exp(x) / (1.0 + exp(x))^2 + 1e-9 * sqrt(x)": [2],
+            "t_height(x, z) = x * z\nt_dx(x, z) = z * exp(x) / exp(x)": [], "t_height(x, z) = x * z\nt_dx(x, z) = z * exp(1000.0 + x * x) / exp(999.0 + x * x)": [2],
+            "t_height(x, z) = x * z\nt_dx(x, z) = z * sqrt(exp(x * x)^2) / exp(x * x)": [], "t_height(x, z) = x * z\nt_dx(x, z) = exp(2000.0 + z)": [2],
+            "t_height(x, z) = exp(2.0 * x)\nt_dx(x, z) = 2.0 * exp(x) * exp(x)": [], "t_height(x, z) = exp(4000.0 + x)\nt_dx(x, z) = exp(3000.0 - z) * exp(z) * exp(1000.0 + x)": [],
+            "t_height(x, z) = exp(4000.0 + x)\nt_dx(x, z) = 1.001 * exp(4000.0 + x)": [2],
+        }
+        for source, lines in cases.items():
+            with self.subTest(source=source):
+                self.assertEqual([w["line"] for w in node(kind="link", source=source, stock=WORLD, view="terrain", height="t_height")["warnings"]], lines)
+
     def test_every_parameter_becomes_a_slider(self):
         names = [f"k{i}" for i in range(200)]
         source = f"h(u, v, {', '.join(names)}) = sin(u) * ({' + '.join(f'{n} * cos({i}.0 * v)' for i, n in enumerate(names))})"
@@ -537,10 +553,29 @@ class Browser:
                 self.assertTrue(g["presses"])
                 self.assertEqual((g["stored"], g["text"], g["preset"]), (True, True, "own"))
                 if when == "none":                             # nothing can be drawn: the work can be read, not changed
-                    self.assertEqual((g["locked"], g["height"]), ([True] * 3, None))
+                    self.assertEqual((g["locked"], g["height"]), ([True] * 9, None))
                     self.assertFalse(g["taken"])
                 else:
-                    self.assertEqual((g["locked"], g["stale"], g["height"], g["after"], g["reset"]), ([False] * 3, when == "recovering" or g["taken"], "h", True, True))
+                    self.assertEqual(g["first"], [True] * 9)          # the editor, two menus, Restore, and the view with its four buttons
+                    self.assertEqual((g["locked"], g["stale"], g["height"], g["after"], g["reset"]), ([False] * 9, when == "recovering" or g["taken"], "h", True, True))
+
+        self.assertEqual(got["early"], {"empty": True, "first": [True] * 9, "then": ["plate", True, "plate_height"], "kept": True, "refused": None})
+
+    def test_two_tabs_do_not_replace_each_others_edits_unasked(self):
+        got = self.answer("tabs")
+        first = got["other"]["b"]                             # the first line of the preset
+        want = {
+            "other": ([False, True], "-- a1", first, "-- a1"), "typed": ([False, True], "-- a1", "-- b1", "-- a1"), "reset": ([False, True], "-- a1", first, "-- a1"),
+            "away": ([False, False], "-- a1", None, "-- a1"), "back": ([False, True], "-- a1", "-- b2", "-- a1"), "mine": ([True, False], "-- a1", "-- b2", "-- b2"),
+            "theirs": ([False, False], "-- b2", "-- b2", "-- b2"), "same": ([False, False], "-- b2", "-- b2", "-- b2"), "removed": ([False, True], first, "-- b2", None),
+            "agreed": ([False, False], first, first, None),
+        }
+        for when, (told, a, b, kept) in want.items():
+            with self.subTest(when=when):
+                g = got[when]
+                self.assertEqual((g["told"], g["a"], g["b"] if b else None, g["kept"]), (told, a, b, kept))
+        self.assertTrue(got["stock"])
+        self.assertEqual(got["plate"], [False, True, True])
 
     def test_keyboard_names_and_layout(self):
         got = self.answer("editing")
@@ -584,6 +619,18 @@ class TestWebGPU(Browser, unittest.TestCase):
         self.assertRegex(got["status"], "^Compiled ")
         self.assertFalse(got["bad"])
         self.assertGreater(got["deviation"], 5)
+
+
+    def test_a_lost_gpu_leaves_a_picture_behind_a_half_finished_edit(self):
+        compiled, broken = "h(u, v) = 0.2 * sin(3.0 * u)", "h(u, v) = 0.2 * sin(3.0 * u"
+        for view, height, source in ((None, "h", compiled), ("caustics", "plate_height", None)):      # in a view it was never drawn in, the preset
+            with self.subTest(view=view):
+                got = self.answer("fallback", missing=False, compiled=compiled, broken=broken, view=view)
+                self.assertRegex(got["then"], r"^WebGL2 \(WebGPU stopped: test loss\)$")
+                self.assertEqual((got["text"], got["kept"], got["stale"], got["bad"], got["height"]), (broken, broken, True, True, height))
+                self.assertGreater(got["deviation"], 1)
+                if source:
+                    self.assertEqual(got["source"], source)
 
 
 class TestWebGL2(Browser, unittest.TestCase):

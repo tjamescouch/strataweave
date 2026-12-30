@@ -18,7 +18,11 @@ symbolic partial differentiator and multi-target scalar code generator for parse
 - compile and evaluate the emitted C++/Metal source in the tests [partial: a C++ compiler does, within the bounds of the [gpu](webgpu-fabric-studio.md#invariants); no Metal compiler has read it]
 - differentiate a power whose exponent varies, and integral or argmin binders [not-implemented: refused by name; the supported operations are in [constraints](../constraints.md#pure-selection-calculus-authoring)]
 - turn every scalar parameter that is not a coordinate, `phase`, `seed`, or `time` into a slider [partial: up to `1024`; the page refuses a surface with more]
-- warn when a declared `<height>_du`, `_dv`, `_dx`, or `_dz` is not the derivative of its height [partial: the two are compared at `1000` points, to `1e-6` of the largest value, so an error confined to a very small region can be missed]
+- warn when a declared `<height>_du`, `_dv`, `_dx`, or `_dz` is not the derivative of its height [partial: an error confined to a very small region can be missed]
+  - the two are compared at `1000` points spread over the ranges of the coordinates and parameters, to `1e-6` of the largest value of either
+  - where `float64` overflows or loses digits, as in `exp(x) / (1 + exp(x))^2` for large `x`, both are worked out with a wider exponent and compared all the same; a value past the largest `float64` is held to `1e-6` of itself
+  - a declared gradient that has no value where the derivative has one, such as the square root of a negative number, is wrong; a point where the derivative has no value is not compared
+  - a point is not compared where a value cannot be worked out even so, such as `exp(exp(x))` for large `x`
 - optimize material parameters (`@`) via reverse-mode differentiation through the symbolic surface and PBR normal pipeline to fit a target height or normal photograph [not-implemented: inverse material parameter fitting (@) matching a reference normal/height photo via differentiable .sel rendering]
 
 ## interfaces

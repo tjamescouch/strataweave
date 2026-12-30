@@ -6,6 +6,7 @@ zero-backend static browser workbench (`viewer/index.html`) for live `.sel` diff
 
 - active `.sel` buffer for each of `12` presets spanning weaves, architectural materials, silk manifolds, spectral caustics, terrain with atmospheric skybox, and the reader's own surface, with line-and-column diagnostics
 - the reader's edits, kept when the preset changes and when the page is reloaded
+- which stored edits this tab last read or wrote; once another tab stores others for the same preset, the page says so and keeps nothing typed here until the reader picks one of the two [partial: two tabs typing within the moment a browser takes to pass a change on can still overwrite each other, and then a tab says so afterwards]
 - last source that compiled and the gpu pipeline drawn from it
 - camera orbit and zoom, light azimuth and elevation, normal scale, tiling factor, and measured resolution, fps, and ms
 - ARIA-labeled controls for biome palette, architectural surface, seed, extra `.sel` parameters, chosen maps (`albedo`, `height`, `normal`), format (`PNG` or `OpenEXR`), and size (`256`, `512`, `1024`, `2048`, or `4096` px)

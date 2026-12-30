@@ -31,6 +31,10 @@
         <textarea id="source" readonly wrap="off" spellcheck="false" autocomplete="off" autocapitalize="off" aria-label="Selection Calculus source" aria-describedby="status diagnostics"></textarea>
       </div>
     </div>
+    <div id="elsewhere" role="alert" hidden>
+      <p>Another tab has changed the edits kept for this preset. What you type here is not kept until you choose.</p>
+      <button type="button" id="use-other">Use the other tab's</button> <button type="button" id="keep-mine">Keep this tab's</button>
+    </div>
     <p id="status" role="status" aria-live="polite">Starting</p>
     <ul id="diagnostics" aria-label="Diagnostics" hidden></ul>
     <details id="generated">
