@@ -83,6 +83,6 @@ export function link(fabric, stock, view, height) {
     /** The same for what the maps show: height, slopes, tone and rust. */
     evaluateMaps: (env, n) => g.evaluate([h, hu, hv, tone, rust], env, n),
     /** What the maps take from the built-in file. */
-    builtin: [...(own === stock ? [name] : []), ...borrowed.filter((n) => n === "strata_channel" || n === "fbm_weave")],
+    builtin: [...(own === stock ? [name] : []), ...borrowed.filter((n) => n === "strata_channel" || n === "fbm_weave"), ...(view === "terrain" && sea === undefined ? ["sea_level"] : [])],
   };
 }

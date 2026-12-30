@@ -330,6 +330,14 @@ int main() {{
             dark, light = BUILDING_SURFACES[key].rough
             self.assertEqual((rough.shape, rough.dtype), ((64, 64), np.float32))
             self.assertTrue(min(dark, light) - 1e-6 <= rough.min() < rough.max() <= max(dark, light, 0.9 if key == "corrugated" else 0.0) + 1e-6, key)
+            # each texel is as far from the dark end's roughness as its colour is from the dark colour
+            surf, uv = BUILDING_SURFACES[key], np.meshgrid(*[np.arange(64) * 2.0 * math.pi / 64] * 2, indexing="xy")
+            bare = np.asarray(DEFAULT_FABRIC.call("corrugated_rust", *uv, 5 * 0.173)) < 0.25 if surf.rust else np.ones((64, 64), bool)
+            self.assertGreater(bare.mean(), 0.5)
+            span = np.array(surf.light) - surf.dark
+            tone = np.mean((albedo / 255.0 - surf.dark) / span, axis=-1)
+            step = float(np.mean(1.0 / 255.0 / span))           # colours are cut to whole steps of 1/255
+            np.testing.assert_allclose(rough[bare], (dark + (light - dark) * tone)[bare], rtol=0, atol=step * abs(light - dark) + 1e-6, err_msg=key)
         # rust is as rough as rust wherever it covers the steel
         albedo, rough = synthesize_building_surface("corrugated", 256, 5)[0].astype(int), synthesize_building_roughness("corrugated", 256, 5)
         self.assertGreater(rough.max(), max(BUILDING_SURFACES["corrugated"].rough) + 0.2)

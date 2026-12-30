@@ -159,6 +159,8 @@ const MODES = {
     await show(st, "terrain");
     for (const map of ["height", "normal"]) await save(`terrain-${map}.exr`, map, "exr", 256);
     for (const map of ["height", "normal"]) await save(`terrain-${map}.png`, map, "png", 256);
+    await show(st, "sky");
+    for (const format of ["png", "exr"]) await save(`sky-albedo.${format}`, "albedo", format, 256);
     for (const [id, v] of [["s-phase", "0"], ["s-frequency", "1"], ["s-normal", "1"]]) change(st, st.$(id), v, "input");      // these stay when the preset changes
     await show(st, "concrete");
     await save("tall.png", "height", "png", 512);          // more than one strip

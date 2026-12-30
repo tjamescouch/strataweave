@@ -390,6 +390,15 @@ class Browser:
                 else:
                     np.testing.assert_allclose(img, want, rtol=0, atol=1e-3)
 
+    def test_a_file_that_borrows_the_land_carries_its_sea_level(self):
+        got = self.answer("exports", large=not chrome.software())
+        for name, kept, borrowed in (("sky-albedo.png", "Selection Calculus", "Selection Calculus built in"), ("sky-albedo.exr", "selSource", "selBuiltIn")):
+            with self.subTest(file=name):
+                notes = self.notes(got["files"][name])
+                self.assertNotIn("sea_level", notes[kept])         # the sky's own source has none
+                self.assertRegex(notes[borrowed], r"(?m)^sea_level = -8\.5$")
+                self.assertIn("terrain_seeded", python_fabric(notes[borrowed]).expanded_fns)
+
     def test_the_export_button(self):
         got = self.answer("exports", large=not chrome.software())
         self.assertRegex(got["said"]["tiles"], r"^Saved albedo, height, normal at 256 px, [\d.]+ MB\.$")
