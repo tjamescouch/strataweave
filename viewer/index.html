@@ -12,15 +12,15 @@
 <body>
 <header>
   <h1>StrataWeave</h1>
-  <label>Preset <select id="preset"></select></label>
-  <button type="button" id="reset">Restore preset</button>
-  <fieldset class="segments" id="view"><legend class="sr">View</legend>
+  <label>Preset <select id="preset" disabled></select></label>
+  <button type="button" id="reset" disabled>Restore preset</button>
+  <fieldset class="segments" id="view" disabled><legend class="sr">View</legend>
     <label><input type="radio" name="view" value="silk"><span>Silk</span></label>
     <label><input type="radio" name="view" value="weave"><span>Weave</span></label>
     <label><input type="radio" name="view" value="caustics"><span>Caustics</span></label>
     <label><input type="radio" name="view" value="terrain"><span>Terrain</span></label>
   </fieldset>
-  <label>Surface <select id="height" aria-label="Function shown as the surface"></select></label>
+  <label>Surface <select id="height" disabled aria-label="Function shown as the surface"></select></label>
 </header>
 <main>
   <section class="source" aria-label="Source">
@@ -28,7 +28,7 @@
       <div class="gutter" aria-hidden="true"><pre></pre></div>
       <div class="text">
         <pre id="back" aria-hidden="true"></pre>
-        <textarea id="source" wrap="off" spellcheck="false" autocomplete="off" autocapitalize="off" aria-label="Selection Calculus source" aria-describedby="status diagnostics"></textarea>
+        <textarea id="source" readonly wrap="off" spellcheck="false" autocomplete="off" autocapitalize="off" aria-label="Selection Calculus source" aria-describedby="status diagnostics"></textarea>
       </div>
     </div>
     <p id="status" role="status" aria-live="polite">Starting</p>

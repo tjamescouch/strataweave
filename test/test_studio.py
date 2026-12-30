@@ -198,6 +198,24 @@ s_dv(u, v) = '[v] s(u, v)"""
         self.assertEqual([w["line"] for w in got["warnings"]], [2])
         self.assertEqual(got["extras"], ["k"])
 
+    def test_a_gradient_written_another_way_is_not_called_false(self):
+        h = "h(u, v, k) = (u + v)^2 + k * sin(u) / (2.0 + cos(v))\n"
+        right = "h_du(u, v, k) = 2.0 * u + 2.0 * v + k * cos(u) / (2.0 + cos(v))\nh_dv(k, u, v) = 0.0 * k\n"
+        cases = {
+            h + right.split("\n")[0]: [], h + "h_du(u, v, k) = 2.0 * u + 2.0 * v + k * cos(u) / (2.0 + cos(v)) + 0.0001": [2], h + "h_du(u, v) = 2.0 * (u + v)": [2], "h(u, v, phase) = u * v\nh_du(u, v) = v": [],
+            "h(u, v) = exp(u) * exp(v)\nh_dv(u, v) = exp(u + v)": [], "h(u, v) = sqrt(u - 3.0) * v\nh_du(u, v) = v / (2.0 * sqrt(u - 3.0))\nh_dv(u, v) = sqrt(u - 3.0) * 1.01": [3],
+            "h(u, v, a, b) = a * u + b * v\nh_du(u, v, b, a) = a + 0.0 * b\nh_dv(u, v, b, a) = a": [3], "h(u, v) = 2.0\nh_du(u, v) = 0.001 * u": [2],
+            "h(u, v) = u * v\nh_du(u, v) = sqrt(-1.0 - u * u)": [2], "h(u, v) = u * v\nh_du(u, v) = v * sqrt(u - 3.0) / sqrt(u - 3.0)": [2],
+        }
+        for source, lines in cases.items():
+            with self.subTest(source=source):
+                self.assertEqual([w["line"] for w in node(kind="link", source=source, stock=WORLD, view="weave", height="h")["warnings"]], lines)
+
+    def test_every_parameter_becomes_a_slider(self):
+        names = [f"k{i}" for i in range(200)]
+        source = f"h(u, v, {', '.join(names)}) = sin(u) * ({' + '.join(f'{n} * cos({i}.0 * v)' for i, n in enumerate(names))})"
+        self.assertEqual(node(kind="link", source=source, stock=WORLD, view="weave", height="h")["extras"], names)
+
     def test_palettes_and_presets(self):
         got = node(kind="data", source=WORLD)
         text = json.dumps(got["biomes"])
@@ -486,7 +504,43 @@ class Browser:
         got = self.answer("slow")
         self.assertRegex(got["rate"], r", \d\.\d fps, ")
         self.assertTrue(got["moved"])
-        self.assertAlmostEqual(got["then"] / got["width"], 0.75, delta=0.01)
+        self.assertAlmostEqual((got["then"] / got["width"]) ** 2, 0.75, delta=0.02)          # three quarters of the pixels
+
+    def test_edits_outlive_a_reload(self):
+        got = self.answer("reload")
+        self.assertEqual(got["address"], f"?backend={self.backend}&preset=plate")
+        self.assertEqual(got["stored"], {"strataweave:source:own": "own", "strataweave:source:plate": "plate"})
+        self.assertEqual(got["back"], {"preset": "plate", "kept": True, "status": got["back"]["status"], "address": got["address"]})
+        self.assertRegex(got["back"]["status"], "^Compiled ")
+        self.assertTrue(got["other"])
+        self.assertEqual((got["broken"]["kept"], got["broken"]["stale"], got["broken"]["height"]), (True, True, "h"))
+        self.assertRegex(got["broken"]["status"], r"error")
+        self.assertGreater(got["broken"]["deviation"], 1)
+        self.assertEqual(got["restored"], [True, True, []])
+        self.assertEqual(got["refused"], [True, True])
+
+    def test_many_sliders_draw(self):
+        got = self.answer("reload")
+        self.assertEqual((got["many"]["count"], got["many"]["error"]), (30, False))
+        at, r = got["many"]["at"], got["many"]["raw"]
+        self.assertEqual(len(set(at)), 30)
+        u = 2 * math.pi * np.arange(64) / 64
+        want = 0.02 * sum(k * np.sin((i + 1) * u) for i, k in enumerate(at))
+        seen = np.frombuffer(got["files"][r["name"]], "<f4").reshape(64, 64, 4)[..., 0]
+        np.testing.assert_allclose(seen, np.broadcast_to(want, (64, 64)), atol=2e-4 * float(np.abs(want).max()), rtol=0)
+
+    def test_keys_pressed_during_startup_cost_no_stored_work(self):
+        got = self.answer("startup")
+        for when in ("starting", "none", "recovering"):
+            with self.subTest(when=when):
+                g = got[when]
+                self.assertTrue(g["presses"])
+                self.assertEqual((g["stored"], g["text"], g["preset"]), (True, True, "own"))
+                if when == "none":                             # nothing can be drawn: the work can be read, not changed
+                    self.assertEqual((g["locked"], g["height"]), ([True] * 3, None))
+                    self.assertFalse(g["taken"])
+                else:
+                    self.assertEqual((g["locked"], g["stale"], g["height"], g["after"], g["reset"]), ([False] * 3, when == "recovering" or g["taken"], "h", True, True))
 
     def test_keyboard_names_and_layout(self):
         got = self.answer("editing")

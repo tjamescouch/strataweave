@@ -37,7 +37,7 @@ const SLIDERS = {
   distance: ["Distance", 0, 100, 1, 50, (v) => `${Math.round(v)} percent`],
 };
 const sliders = {};
-let backend, canvas = $("canvas"), stock, live = null, buffers = new Map(), dirty = true, clock = 0, renderScale = 1, exporting = false;
+let backend, canvas = $("canvas"), stock, live = null, buffers = new Map(), dirty = true, clock = 0, pixels = 1, exporting = false;
 let homeNext = false;      // the camera moves to its new place when the new view is drawn, not while the old one still is
 
 function slider(host, key, [label, min, max, step, value, say], onInput) {
@@ -133,7 +133,7 @@ function uniforms() {
   put("metal", m.metal, isBuilding() ? 1 : 0);
   put("grid", backend.grid, 2 / canvas.width, 2 / canvas.height);
   put("domain", terrain ? [-TERRAIN_SPAN / 2, -TERRAIN_SPAN / 2, TERRAIN_SPAN, TERRAIN_SPAN] : [0, 0, TAU, TAU]);
-  live.linked.extras.forEach((n, i) => { u[OFFSETS.extra0 + i] = extra(n); });
+  live.linked.extras.forEach((n, i) => { u[OFFSETS.extras + i] = extra(n); });
   return u;
 }
 
@@ -141,14 +141,15 @@ function uniforms() {
 const status = (text, bad = false) => { $("status").textContent = text; $("status").classList.toggle("error", bad); };
 let generation = 0, settled = 0, timer, queue = Promise.resolve(), programs = new Map();
 
-function schedule(delay = 180) {
+/** text: what to compile when it is not what the editor holds. */
+function schedule(delay = 180, text) {
   generation++;
   clearTimeout(timer);
   if (delay) status("Waiting for you to finish typing");
-  timer = setTimeout(() => { const mine = generation; queue = queue.then(() => mine === generation && compile(mine)); }, delay);
+  timer = setTimeout(() => { const mine = generation; queue = queue.then(() => mine === generation && compile(mine, text ?? editor.text)); }, delay);
 }
 
-async function compile(mine) {
+async function compile(mine, text) {
   let marks = [], fabric, linked;
   const stop = (text, more) => {
     marks.push(...more);
@@ -159,7 +160,7 @@ async function compile(mine) {
   const mark = (kind) => (e) => ({ kind, line: e.line, col: e.col, length: e.length, message: e.message });
   try {
     status("Compiling");
-    fabric = new Fabric(editor.text);
+    fabric = new Fabric(text);
     marks = fabric.warnings.map(mark("warning"));
     if (!fabric.ok) return stop(`${fabric.errors.length} error${fabric.errors.length > 1 ? "s" : ""} in the source`, fabric.errors.map(mark("error")));
     chooseHeights(fabric);
@@ -234,6 +235,15 @@ const code = () => live.fabric.emitTargets()[$("target").value];
 function showCode() { if ($("generated").open && live) $("code").textContent = code(); }
 
 // ---- presets
+// The reader's edits stay in this browser, one entry to a preset. A browser that stores nothing still keeps them until the page closes.
+const place = (key) => `strataweave:source:${key}`;
+function saved(key) { try { return localStorage.getItem(place(key)); } catch { return null; } }
+function save() {
+  try {
+    if (editor.text === presetText(S.preset, stock)) localStorage.removeItem(place(S.preset)); else localStorage.setItem(place(S.preset), editor.text);
+  } catch { /* full, or not allowed */ }
+}
+const sourceOf = (key) => buffers.get(key) ?? saved(key) ?? presetText(key, stock);
 function setView(view) {
   const changed = S.view !== view;
   S.view = view;
@@ -249,7 +259,9 @@ function openPreset(key) {
   const { light = p.view === "weave" ? [310, 48] : [215, 48], camera, ...rest } = p.set;
   Object.assign(S, rest);
   [sliders.azimuth.value, sliders.elevation.value] = light;
-  editor.text = buffers.get(key) ?? presetText(key, stock);
+  editor.text = sourceOf(key);
+  query.set("preset", key);
+  history.replaceState(null, "", `?${query}${location.hash}`);      // so that a reload comes back here
   S.view = p.view;
   homeNext = true;
   showControls();
@@ -260,7 +272,7 @@ function openPreset(key) {
 let last = null, frames = [], slowFor = 0, timing = false;
 document.addEventListener("visibilitychange", () => { last = null; frames = []; });      // a hidden page is given no frames: that gap is not slowness
 function resize() {
-  const dpr = 2 * renderScale,       // two pixels to a CSS pixel even where the screen has one: the finest relief needs the averaging
+  const dpr = 2 * Math.sqrt(pixels),       // two pixels to a CSS pixel even where the screen has one: the finest relief needs the averaging
      w = Math.max(1, Math.round(canvas.clientWidth * dpr)), h = Math.max(1, Math.round(canvas.clientHeight * dpr));
   if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; dirty = true; }
 }
@@ -286,7 +298,7 @@ function frame(now) {
   if (frames.length < 10 && total < 1000) return;
   if (frames.length % 10 === 0 || now % 250 < dt) $("rate").textContent = `${canvas.width} × ${canvas.height}, ${mean > 100 ? (1000 / mean).toFixed(1) : Math.round(1000 / mean)} fps, ${mean.toFixed(1)} ms`;
   slowFor = mean > 21 && !exporting ? slowFor + dt : 0;
-  if (slowFor > 1250 && renderScale > 0.5 && !timing) { slowFor = 0; lighten(); }
+  if (slowFor > 1250 && pixels > 0.25 && !timing) { slowFor = 0; lighten(); }
 }
 /** Short of 48 fps for a second: draw fewer pixels, but only if drawing is what takes the time and not a browser that shows fewer frames. */
 async function lighten() {
@@ -297,7 +309,7 @@ async function lighten() {
     const start = performance.now();
     for (let i = 0; i < 3; i++) on.draw(live.program, uniforms());
     await on.finish();
-    if (on === backend && (performance.now() - start) / 3 > 12) { renderScale -= 0.25; frames = []; }
+    if (on === backend && (performance.now() - start) / 3 > 12) { pixels = Math.max(0.25, 0.75 * pixels); frames = []; }
   } catch { /* a lost device is handled by recover() */ } finally { timing = false; last = null; }      // nor is the time this took
 }
 
@@ -470,7 +482,7 @@ function watchSplit() {
 }
 
 // ---- start
-const editor = new Editor({ area: $("source"), back: $("back"), gutter: document.querySelector(".gutter"), list: $("diagnostics") }, () => schedule());
+const editor = new Editor({ area: $("source"), back: $("back"), gutter: document.querySelector(".gutter"), list: $("diagnostics") }, () => { save(); schedule(); });
 for (const host of document.querySelectorAll("[data-slider]")) {
   const k = host.dataset.slider;
   sliders[k] = slider(host, k, SLIDERS[k], (v) => {
@@ -488,7 +500,7 @@ for (const group of new Set(Object.values(PRESETS).map((p) => p.group))) {
 $("biome").append(...Object.entries(BIOMES).map(([k, b]) => new Option(b.label, k)));
 $("material").append(new Option("None: use the biome palette", "biome"), ...Object.entries(SURFACES).map(([k, s]) => new Option(`${s.label}, ${s.tile} m tile`, k)));
 $("preset").addEventListener("change", (e) => openPreset(e.target.value));
-$("reset").addEventListener("click", () => { buffers.delete(S.preset); editor.text = presetText(S.preset, stock); buffers.set(S.preset, editor.text); S.height = PRESETS[S.preset].height; schedule(0); });
+$("reset").addEventListener("click", () => { buffers.delete(S.preset); editor.text = presetText(S.preset, stock); buffers.set(S.preset, editor.text); save(); S.height = PRESETS[S.preset].height; schedule(0); });
 $("view").addEventListener("change", (e) => { setView(e.target.value); schedule(0); });
 $("height").addEventListener("change", (e) => { S.height = e.target.value; schedule(0); });
 for (const k of ["biome", "material"]) $(k).addEventListener("change", (e) => { S[k] = e.target.value; dirty = true; });
@@ -506,22 +518,34 @@ window.studio = {
   state: S, sliders, cam, editor, openPreset, setView, makeMap, benchmark, uniforms,
   get live() { return live; }, get backend() { return backend; }, get canvas() { return canvas; }, get clock() { return clock; },
   recompile: () => schedule(0),
-  async idle() { while (settled !== generation) await new Promise((r) => setTimeout(r, 10)); await queue; },
+  async idle() { while (starting) await new Promise((r) => setTimeout(r, 10)); await compiled(); },
 };
+let starting = true;
+async function compiled() { while (settled !== generation) await new Promise((r) => setTimeout(r, 10)); await queue; }
+// index.html has these inactive, and they stay so if the page cannot start: until the reader's stored work is in the editor, a key pressed there would replace it.
+function unlock() { editor.area.readOnly = false; for (const k of ["preset", "reset", "view", "height"]) $(k).disabled = false; }
 
 try {
   const res = await fetch("world_fabric.sel");
   if (!res.ok) throw new Error(`world_fabric.sel did not load (${res.status})`);
   stock = new Fabric(await res.text());
   if (!stock.ok) throw new Error(`world_fabric.sel does not compile: line ${stock.errors[0].line}: ${stock.errors[0].message}`);
-  await start(query.get("backend"));
   const first = Object.hasOwn(PRESETS, query.get("preset") ?? "") ? query.get("preset") : "silk";
   S.preset = first;
-  editor.text = presetText(first, stock);
+  $("preset").value = first;
+  editor.text = sourceOf(first);
+  await start(query.get("backend"));
   openPreset(first);
+  await compiled();
+  if (!live && editor.text !== presetText(first, stock)) {      // an edit left half finished: show the preset behind it
+    schedule(0, presetText(first, stock));
+    await compiled();
+    schedule(0);
+  }
+  unlock();
   requestAnimationFrame(frame);
 } catch (e) {
   console.error(e);
   $("backend").textContent = "Not running";
   status(String(e.message ?? e), true);
-}
+} finally { starting = false; }
