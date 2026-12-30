@@ -29,5 +29,5 @@ depends on:
 
 - maps are laid out and normals built as in [constraints](../constraints.md#maps)
 - normals have length `1` within `1e-4` on biomes and `1e-5` on building surfaces, and `z > 0`; largest measured is `2e-7`
-- the same key, size, and seed give the same map; seeds `997` apart also do
+- the same key, size, and seed give the same map; seeds `997` apart also do, except for skyboxes
 - all RGB8 image outputs are clamped to `[0, 255]` `uint8` with zero `NaN` or `Inf` values

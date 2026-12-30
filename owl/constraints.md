@@ -12,7 +12,7 @@ global stack, mathematical, map-layout, code-generation, and licensing rules for
 
 > author every procedural heightfield, weave, caustic potential, sky field, grass displacement, and architectural building surface in `files/sel/world_fabric.sel` (`viewer/world_fabric.sel`), and derive every bump or terrain slope normal symbolically from `'[u]`, `'[v]`, `'[x]`, or `'[z]` binders rather than finite differences or screen-space `dFdx`/`dFdy` instructions.
 
-- use only integer angular frequencies on `u` and `v` in every surface that must tile
+- keep all periodic UV weaves and architectural building surfaces strictly `2 * pi`-periodic by using only integer angular frequencies on `u` and `v`
 - restrict `.sel` fabric primitives to operations with exact closed-form derivatives across every GPU and CPU target (`+`, `-`, `*`, `/`, constant numeric powers, `sin`, `cos`, `exp`, `sqrt`)
 
 ## maps
@@ -43,4 +43,4 @@ global stack, mathematical, map-layout, code-generation, and licensing rules for
 ## verification
 
 - run `PYTHONPATH=src python3 -m unittest discover -s test -v` on every change; on GitHub a missing browser, node, or WebGPU adapter fails the run instead of skipping it
-- check derivatives, periodicity, JavaScript against Python, and the shaders and exported files of a real Chrome on both WebGPU and WebGL2, to the bounds stated in [symbolic-compiler](components/symbolic-compiler.md#invariants), [world-fabric](components/world-fabric.md#invariants), and [webgpu-fabric-studio](components/webgpu-fabric-studio.md#invariants)
+- check derivatives, periodicity, unit normals, JavaScript against Python, and the shaders and exported files of a real Chrome on both WebGPU and WebGL2, to the bounds stated in [symbolic-compiler](components/symbolic-compiler.md#invariants), [world-fabric](components/world-fabric.md#invariants), [texture-synthesizer](components/texture-synthesizer.md#invariants), and [webgpu-fabric-studio](components/webgpu-fabric-studio.md#invariants)
