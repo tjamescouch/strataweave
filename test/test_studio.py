@@ -119,8 +119,7 @@ class TestBrowserCompiler(unittest.TestCase):
             for (n, args), values in zip(calls, got["values"], strict=True):
                 with self.subTest(function=n, kind=kind):
                     want = np.broadcast_to(DEFAULT_FABRIC.call(n, *map(np.array, args)), 200)
-                    # Python writes constants to 8 digits, and its values move by that much
-                    np.testing.assert_allclose(np.array(values, float), want, rtol=2e-6, atol=2e-6 * max(1.0, float(np.abs(want).max())))
+                    np.testing.assert_allclose(np.array(values, float), want, rtol=2e-6, atol=0)
 
     def test_programs_have_pythons_values_and_derivatives(self):
         args = samples(["u", "v"])
@@ -160,15 +159,39 @@ s_dv(u, v) = '[v] s(u, v)"""
                 p2, p1, m1, m2, exact = (np.array(v, float) for v in got["values"][5 * k:5 * k + 5])
                 np.testing.assert_allclose(exact, (8 * (p1 - m1) - (p2 - m2)) / (12 * eps[k]), atol=1e-6 * max(1.0, float(np.abs(exact).max())), rtol=1e-6)
 
-    def test_errors_say_where_and_why(self):
+    def test_both_compilers_refuse_the_same_programs_and_say_where_and_why(self):
         cases = {
             "h(u, v) = sin(u) *": ("expected an expression", 1), "h(u, v) = 2 * w": ("'w' is not defined", 1), "h(u, v) = tan(u)": ("'tan' is not defined", 1), "a = 1\nh(u, v) = h(v, u)": ("in terms of itself", 2),
             "h(u, v) = sin(u, v)": ("takes 1 argument", 1), "h(u, v) = '[w] u": ("cannot differentiate by 'w'", 1), "h(u, v) = 1.0 / 0.0": ("division by zero", 1), "h(u, v) = u\nh(u, v) = v": ("defined twice", 2),
             "h(u, v) = +[i] u": ("cannot lower the binder", 1), "h(u, v) = 2 u": ("not lowered", 1), "h(u, u) = u": ("listed twice", 1),
+            "k = 2.0\nh(u) = '[k] (k * u)": ("cannot differentiate by 'k'", 2), "h(u, v) = '[u, v] (u * v)": ("one variable at a time", 1), "h(u, v) = '[u] u^v": ("exponent is not a constant", 1),
+            "h(u, v) = '[u] (2.0^u)": ("exponent is not a constant", 1), "h(u, v) =\n  u\n  + sin(w)": ("'w' is not defined", 3), "f(x) = 1.0 / x\nh(u) = u + f(0.0)": ("division by zero", 2),
+            "h(u) = u / (1.0 - 1.0)": ("division by zero", 1), "h(u) = u + 0.0^-2": ("division by zero", 1), "h(u) = 1.0 / sin(0.0 * u)": ("division by zero", 1), "h(u) = u^1025": ("beyond 1024", 1),
+            "h(u) = u * 1e39": ("not a finite 32-bit number", 1), "h(u) = exp(1000.0) * u": ("not a finite 32-bit number", 1), "h(u) = sqrt(-1.0) * u": ("not a finite 32-bit number", 1), "a = b\nb = a": ("in terms of itself", 1),
+            "f(x) = g(x)\ng(x) = f(x)": ("in terms of itself", 1), "sin(x) = x": ("built-in function", 1), "h(u) = sin": ("needs an argument", 1), "f(x) = x\nh(u) = f": ("is a function", 2), "k = 1.0\nh(u) = k(u)": ("is a number", 2),
+            "h(u) = f(u) where f(x) = x": ("'where' is not lowered", 1), "u[i] = 2.0": ("only definitions", 1), "1.0 + 2.0": ("only definitions", 1), "h(u) = f -u": ("put a space after '-'", 1), "h(f) = f(2.0)": ("'f' is not defined", 1),
+            **{f"h(u, v) = u {op} v": (f"cannot lower the operator '{op}'", 1) for op in (">>", "&", "and", "or", "<", "<=", ">", ">=", "=", "!=", ".", "..")},
+            **{f"h(u, v) = {e}": ("cannot lower", 1) for e in ("not u", "u'", "||u||", "[u, v]", "(u, v)", "u[1]", "\\x. x", "?u", '"u"', "int[t: 0..1] t", "@[x] x", "min[x] x")},
         }
         for (src, (text, line)), got in zip(cases.items(), node(kind="diagnose", sources=list(cases)), strict=True):
             with self.subTest(source=src):
                 self.assertTrue(any(text in e["message"] and e["line"] == line for e in got["errors"]), got)
+                with self.assertRaises(Exception) as said:
+                    python_fabric(src)
+                self.assertIn(text, str(said.exception))
+                first = next(e for e in got["errors"] if text in e["message"])
+                self.assertRegex(str(said.exception), rf"^line {line}, col {first['col']}: ")
+                self.assertIn(src.split("\n")[line - 1], str(said.exception))
+
+    def test_both_compilers_take_the_same_programs(self):
+        sources = ["k = 2.0 * 3.0\nh(u, v) = k * u - v", "h(u, v) = k * u\nk = -m^2 + sin(1.0)\nm = f(0.5)\nf(x) = x / 3.0", "h(u, v) = '[u] (u^-2 * v)", "h(u, v) = ('[u] u^(1.0 + 2.0)) + u^v",
+                   "h(u, v) = g(v, u)\ng(a, b) = '[a] f(b, a)\nf(a, b) = a * b^5", "k = 3.0\nh(k, v) = '[k] (k * k * v)", "h(lambda, in) = lambda * in ** 3", "h(u, v) = (u - u) / v + u^0", "h(u, v) = 0.1 * u^0.5 - -v"]
+        u, v = np.random.default_rng(2).uniform(0.2, 2.0, (2, 50))
+        for src in sources:
+            with self.subTest(source=src):
+                got = node(kind="evaluate", source=src, calls=[["h", [u.tolist(), v.tolist()]]])
+                self.assertEqual(got["errors"], [])
+                np.testing.assert_allclose(got["values"][0], np.broadcast_to(python_fabric(src).call("h", u, v), 50), rtol=1e-12)
 
     def test_a_false_gradient_is_reported_and_parameters_become_sliders(self):
         got = node(kind="link", source="h(u, v, k, phase) = k * u * v + phase\nh_du(u, v, k, phase) = k * u\nh_dv(u, v, k, phase) = k * u", stock=WORLD, view="weave", height="h")
@@ -186,7 +209,7 @@ s_dv(u, v) = '[v] s(u, v)"""
         self.assertEqual(list(got["surfaces"]), list(BUILDING_SURFACES))
         for k, p in BUILDING_SURFACES.items():
             s = got["surfaces"][k]
-            self.assertEqual([s["label"], s["dark"], s["light"], s["tile"], s.get("rust")], [p.label, list(p.dark), list(p.light), p.tile_m, list(p.rust) if p.rust else None])
+            self.assertEqual([s["label"], s["dark"], s["light"], s["tile"], s.get("rust"), s["rough"]], [p.label, list(p.dark), list(p.light), p.tile_m, list(p.rust) if p.rust else None, list(p.rough)])
         for k, p in got["presets"].items():
             with self.subTest(preset=k):
                 self.assertEqual((p["errors"], p["warnings"]), ([], []))
@@ -270,7 +293,7 @@ class Browser:
                     for c, want in enumerate((z, du, dv, lap)):
                         np.testing.assert_allclose(data[..., c], want, atol=max(2e-3 if c else 2e-4, 2e-4 * float(np.abs(want).max())), rtol=0)
                 else:
-                    want = np.stack([-du * r["scale"], -dv * r["scale"], np.ones_like(z)], -1)
+                    want = np.stack([-du * r["scale"], dv * r["scale"], np.ones_like(z)], -1)      # green is up the image
                     want /= np.linalg.norm(want, axis=-1, keepdims=True)
                     np.testing.assert_allclose(data[..., :3], want, atol=1e-3, rtol=0)
                     np.testing.assert_allclose(np.linalg.norm(data[..., :3], axis=-1), 1.0, atol=1e-5)
@@ -320,7 +343,7 @@ class Browser:
 
     def test_exported_files_read_back_as_pythons_maps(self):
         got = self.answer("exports", large=not chrome.software())
-        for key, seed in (("strata", 42), ("concrete", 11), ("corrugated", 42), ("glass", 42)):
+        for key, seed in (("strata", 42), ("concrete", 11), ("block", 42), ("corrugated", 42), ("plate", 42), ("glass", 42)):
             albedo, height, normals = synthesize_tileable_textures("desert", 256, seed) if key == "strata" else synthesize_building_surface(key, 256, seed)
             with self.subTest(surface=key):
                 png = {m: self.decode(got, f"{key}-{m}.png") for m in ("albedo", "height", "normal")}
@@ -352,14 +375,91 @@ class Browser:
             self.assertEqual((normal.shape, large.shape), ((4096, 4096, 4), (4096, 4096)))
             np.testing.assert_allclose(large[::8, ::8], tall, atol=2e-5)
 
+    @staticmethod
+    def notes(data):
+        """The text a PNG or an EXR carries, read as the formats define it."""
+        out = {}
+        if data[:4] == b"\x89PNG":
+            at = 8
+            while at < len(data):
+                size, kind = int.from_bytes(data[at:at + 4], "big"), data[at + 4:at + 8]
+                if kind == b"iTXt":
+                    key, rest = data[at + 8:at + 8 + size].split(b"\0", 1)
+                    assert rest[:4] == b"\0\0\0\0"       # not compressed, no language, no translated name
+                    out[key.decode("latin-1")] = rest[4:].decode("utf-8")
+                at += size + 12
+            return out
+        at = 8
+        while data[at]:
+            name, at = data[at:data.index(b"\0", at)].decode(), data.index(b"\0", at) + 1
+            kind, at = data[at:data.index(b"\0", at)].decode(), data.index(b"\0", at) + 1
+            size, at = int.from_bytes(data[at:at + 4], "little"), at + 4
+            assert len(name) <= 31
+            if kind == "string":
+                out[name] = data[at:at + size].decode("utf-8")
+            at += size
+        return out
+
+    def test_a_file_says_how_to_make_it_again(self):
+        got = self.answer("exports", large=not chrome.software())
+        for name in ("own-height.png", "own-height.exr", "own-normal.png", "own-normal.exr", "terrain-height.png", "terrain-height.exr", "terrain-normal.png", "terrain-normal.exr", "glass-albedo.png", "strata-albedo.exr"):
+            with self.subTest(file=name):
+                notes, png = self.notes(got["files"][name]), name.endswith("png")
+                made = json.loads(notes["StrataWeave" if png else "strataweave"])
+                source, built_in = (notes.get(k) for k in (("Selection Calculus", "Selection Calculus built in") if png else ("selSource", "selBuiltIn")))
+                if made["map"] == "albedo":
+                    self.assertEqual({k: made[k] for k in ("material", "biome") if k in made}, {"material": "glass"} if "glass" in name else {"biome": "desert"})
+                    continue
+                if name.startswith("own"):
+                    self.assertIn("∂h/∂u, naïve", source)
+                    self.assertEqual((made["seed"], made["frequency"], made["parameters"]), (1234, 2.5, {"k": 4.35}))
+                n, f = made["size"], python_fabric(source)
+                if made["surface"] not in f.expanded_fns:
+                    f = python_fabric(built_in)
+                x0, y0, w, h = made.get("domain") or (0, 0, 2 * math.pi * made["frequency"], 2 * math.pi * made["frequency"])
+                a, b = np.meshgrid(x0 + w * np.arange(n) / n, y0 + h * np.arange(n) / n, indexing="xy")
+                rest = [{**made["parameters"], **{k: made[k] for k in ("phase", "seed", "time")}}[p] for p in f.expanded_fns[made["surface"]][0][2:]]
+                z = f.call(made["surface"], a, b, *rest)
+                img = self.decode(got, name)
+                if made["map"] == "height":
+                    if png:
+                        lo, hi = map(float, notes["Height range"].split())
+                        self.assertLessEqual(np.abs(img[..., 0] - 255 * (z - lo) / (hi - lo)).max(), 0.6)
+                    else:
+                        np.testing.assert_allclose(img, z, rtol=0, atol=2e-4 * max(1.0, np.abs(z).max()))
+                    continue
+                # the slope of what was recorded, by central differences; the studio scales it by the frequency too
+                e = 1e-5 if name.startswith("own") else 1e-2
+                du, dv = ((f.call(made["surface"], a + i * e, b + j * e, *rest) - f.call(made["surface"], a - i * e, b - j * e, *rest)) / (2 * e) for i, j in ((1, 0), (0, 1)))
+                k = made["normalScale"] * made["frequency"]
+                want = np.stack([-du * k, dv * k, np.ones_like(du)], -1)
+                want /= np.linalg.norm(want, axis=-1, keepdims=True)
+                if png:
+                    self.assertLessEqual(np.abs(img[..., :3] - 255 * (0.5 + 0.5 * want)).max(), 0.7)
+                else:
+                    np.testing.assert_allclose(img, want, rtol=0, atol=1e-3)
+
+    def test_a_file_that_borrows_the_land_carries_its_sea_level(self):
+        got = self.answer("exports", large=not chrome.software())
+        for name, kept, borrowed in (("sky-albedo.png", "Selection Calculus", "Selection Calculus built in"), ("sky-albedo.exr", "selSource", "selBuiltIn")):
+            with self.subTest(file=name):
+                notes = self.notes(got["files"][name])
+                self.assertNotIn("sea_level", notes[kept])         # the sky's own source has none
+                self.assertRegex(notes[borrowed], r"(?m)^sea_level = -8\.5$")
+                self.assertIn("terrain_seeded", python_fabric(notes[borrowed]).expanded_fns)
+
     def test_the_export_button(self):
         got = self.answer("exports", large=not chrome.software())
         self.assertRegex(got["said"]["tiles"], r"^Saved albedo, height, normal at 256 px, [\d.]+ MB\.$")
         self.assertIn("seam", got["said"]["seam"])
+        for name in ("kink", "tone"):                          # only the slope, or only the tone, differs between opposite edges
+            self.assertIn("seam", got["said"][name], name)
+        self.assertIn("Terrain does not repeat", got["said"]["terrain"])
+        self.assertNotIn("seam", got["said"]["whole"])
         self.assertIn("Fix the source first", got["said"]["stale"])
         self.assertIn("not finite", got["said"]["infinite"])
         self.assertIn("at least one map", got["said"]["none"])
-        self.assertEqual(got["saved"], [f"{n}_{m}_256.png" for n in ("concrete_height", "silk_manifold") for m in ("albedo", "height", "normal")])
+        self.assertEqual(got["saved"], [f"{n}_{m}_256.png" for n in ("concrete_height", "silk_manifold", "terrain_seeded", "h", "h", "concrete_height") for m in ("albedo", "height", "normal")])
 
     def test_editing(self):
         got = self.answer("editing")
@@ -411,6 +511,13 @@ class TestBackendsAgree(unittest.TestCase):
         for name in DEFAULT_FABRIC.expanded_fns:
             with self.subTest(function=name):
                 np.testing.assert_allclose(*[np.frombuffer(x["files"][name], "<f4").reshape(-1, 4)[:, 0].astype(float) for x in (a, b)], atol=2e-5, rtol=0)
+        # the same for the shaders the page draws and exports with: normal and height, then height, slopes and laplacian
+        a, b = [chrome.run({"mode": "raws", "backend": k}) for k in ("webgpu", "webgl2")]
+        self.assertEqual((a["backend"], b["backend"], a["errors"], b["errors"], a["raw"]), ("WebGPU", "WebGL2", [], [], b["raw"]))
+        self.assertEqual(len(a["raw"]), 20)
+        for r in a["raw"]:
+            with self.subTest(preset=r["preset"], map=r["map"]):
+                np.testing.assert_allclose(*[np.frombuffer(x["files"][r["name"]], "<f4").astype(float) for x in (a, b)], atol=2e-5, rtol=0)
 
 
 class TestWebGPU(Browser, unittest.TestCase):

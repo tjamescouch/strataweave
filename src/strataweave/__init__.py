@@ -1,11 +1,13 @@
 """StrataWeave: Pure-.sel Procedural Texture, Bump Normal, Skybox & Terrain Fabric Compiler."""
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, fields, is_dataclass, replace
 import math
 from pathlib import Path
+import re
 import sys
-from typing import Callable
+from typing import Callable, Iterator, NoReturn
+import warnings
 import numpy as np
 
 # Locate official Selection Calculus parser (`sel-native/src`)
@@ -21,6 +23,8 @@ try:
 except ImportError:
     from . import _sel_ast as sel  # type: ignore  # noqa: E402
     from ._sel_ast import nodes as N  # type: ignore  # noqa: E402
+from . import _sel_ast as _bundled  # noqa: E402
+from ._sel_ast.lexer import format_error  # noqa: E402
 
 _WORLD_CANDS = [
     _REPO_ROOT / "files" / "sel" / "world_fabric.sel",
@@ -85,6 +89,40 @@ BIOMES: dict[str, BiomePalette] = {
 }
 
 
+class SelCompileError(ValueError):
+    """A program that parses and cannot be lowered. Says the line and column."""
+
+    def __init__(self, msg: str, pos: tuple[int, int] | None = None, source: str = "") -> None:
+        self.msg = msg
+        self.line, self.col = pos or (None, None)
+        lines = source.split("\n")
+        super().__init__(format_error(msg, *pos, lines[pos[0] - 1] if pos[0] <= len(lines) else "") if pos else msg)
+
+
+class _Refused(Exception):
+    """Why an expression cannot be lowered, before it is known where that is."""
+
+
+# As viewer/compiler.mjs: the two compilers take the same programs.
+_BUILTINS = {"sin": math.sin, "cos": math.cos, "exp": math.exp, "sqrt": math.sqrt}
+_OPERATORS = frozenset({"+", "-", "*", "/", "^", "**"})
+_F32_MAX = 3.4028234e38
+_F32_TINY = 1.1754944e-38
+_MAX_WHOLE_POWER = 1024
+_MAX_OPERATIONS = 200_000      # of one gradient written out in full
+_NOT_LOWERED = {
+    "Str": "a string", "Param": "a decision variable '?'", "Tup": "a tuple", "Vec": "a tensor literal", "Norm": "a norm '|| ||'",
+    "Not": "'not'", "Index": "indexing '[ ]'", "Deriv": "the postfix derivative f' (write '[u] f)", "Lambda": "a lambda", "All": "':'",
+}
+_BINDER_SYMBOL = {"sum": "+[ ]", "prod": "*[ ]", "int": "int[ ]", "min": "min[ ]", "max": "max[ ]", "soft": "softmin[ ]", "all": "all[ ]", "any": "any[ ]", "E": "E[ ]", "lse": "lse[ ]"}
+
+
+def _finite(v: float) -> float:
+    if not math.isfinite(v) or abs(v) > _F32_MAX:
+        raise _Refused("this constant is not a finite 32-bit number")
+    return v
+
+
 def _num(v: float) -> N.Num:
     return N.Num(repr(float(v)))
 
@@ -124,10 +162,7 @@ def _mul(a: object, b: object) -> object:
 
 
 def _subst(e: object, mapping: dict[str, object]) -> object:
-    """Replace free names in an AST. A binder hides the names it binds, and only numbers may be
-    substituted under one: any other expression could mention a name the binder would capture."""
-    if isinstance(e, N.Num):
-        return e
+    """Replace the free names of a lowered expression, all at once."""
     if isinstance(e, N.Name):
         return mapping.get(e.id, e)
     if isinstance(e, N.Neg):
@@ -136,29 +171,223 @@ def _subst(e: object, mapping: dict[str, object]) -> object:
         return N.BinOp(e.op, _subst(e.left, mapping), _subst(e.right, mapping))
     if isinstance(e, N.Call):
         return N.Call(e.fn, tuple(_subst(a, mapping) for a in e.args))
-    if isinstance(e, N.Binder):
-        bound = {b.name if hasattr(b, "name") else str(b) for b in e.binds}
-        inner = {k: v for k, v in mapping.items() if k not in bound}
-        if not all(isinstance(v, N.Num) for v in inner.values()):
-            raise ValueError(f"SEL binder must be expanded before substitution: {e!r}")
-        return N.Binder(e.kind, e.binds, _subst(e.body, inner), e.temp, e.constraints, e.bare)
     return e
 
 
-def _diff_ast(e: object, var: str, fn_defs: dict[str, N.Def]) -> object:
-    """Symbolic partial differentiation of Selection Calculus `'[var] expr` on `sel.nodes` AST.
+def _size(e: object) -> int:
+    n, todo = 0, [e]
+    while todo:
+        e = todo.pop()
+        n += 1
+        todo += (e.expr,) if isinstance(e, N.Neg) else (e.left, e.right) if isinstance(e, N.BinOp) else e.args if isinstance(e, N.Call) else ()
+    return n
 
-    `fn_defs` holds closed definitions (see `_close_defs`)."""
-    if isinstance(e, N.Num):
-        return _num(0.0)
-    if isinstance(e, N.Name):
-        return _num(1.0 if e.id == var else 0.0)
-    if isinstance(e, N.Neg):
-        d = _diff_ast(e.expr, var, fn_defs)
-        return _num(0.0) if _is_zero(d) else N.Neg(d)
-    if isinstance(e, N.BinOp):
-        dl = _diff_ast(e.left, var, fn_defs)
-        dr = _diff_ast(e.right, var, fn_defs)
+
+def _copy_positions(to: object, like: object) -> None:
+    """Give a tree without source positions those of an equal tree that has them."""
+    if isinstance(to, tuple) and isinstance(like, tuple):
+        for a, b in zip(to, like):
+            _copy_positions(a, b)
+    elif is_dataclass(to) and type(to).__name__ == type(like).__name__:
+        if hasattr(like, "pos"):
+            object.__setattr__(to, "pos", like.pos)
+        for f in fields(to):
+            _copy_positions(getattr(to, f.name), getattr(like, f.name, None))
+
+
+class _Lowering:
+    """Reduces every definition to closed form over its own parameters, in whatever order they are written.
+
+    Constants and gradient binders are resolved in the scope of the definition they are written in, so inlining a call
+    can neither capture a constant nor rebind a gradient variable. A parameter hides a constant of the same name.
+    What is left is numbers, parameters, `+ - * / ^`, the built-in functions, and calls of other definitions.
+    """
+
+    def __init__(self, stmts: list, source: str) -> None:
+        self.source = source
+        self.defs: dict[str, N.Def] = {}
+        self.consts: dict[str, float] = {}
+        self.fns: dict[str, N.Def] = {}
+        self.active: set[str] = set()
+        self.values: dict[tuple, tuple[object, float | None]] = {}
+        self.operations = 0
+        for st in stmts:
+            if not isinstance(st, N.Def) or st.index is not None:
+                self.fail("only definitions are lowered: name = number, or name(u, v) = expression", st)
+            if st.where:
+                self.fail("'where' is not lowered; give the helper its own definition", st.where[0], st)
+            if st.name in self.defs:
+                first = getattr(self.defs[st.name], "pos", None)
+                self.fail(f"'{st.name}' is defined twice{f' (first on line {first[0]})' if first else ''}", st)
+            if st.name in _BUILTINS:
+                self.fail(f"'{st.name}' is a built-in function", st)
+            for i, p in enumerate(st.params or ()):
+                if p in st.params[:i]:
+                    self.fail(f"the parameter '{p}' is listed twice", st)
+            self.defs[st.name] = st
+        for st in self.defs.values():
+            try:
+                self.resolve(st)
+            except RecursionError:
+                self.fail("this is nested too deeply to compile", st)
+
+    def fail(self, msg: str, *at: object) -> NoReturn:
+        raise SelCompileError(msg, next((e.pos for e in at if hasattr(e, "pos")), None), self.source)
+
+    def resolve(self, st: N.Def) -> None:
+        if st.name in self.consts or st.name in self.fns:
+            return
+        if st.name in self.active:
+            self.fail(f"'{st.name}' is defined in terms of itself", st)
+        self.active.add(st.name)
+        body = self.lower(st.body, frozenset(st.params or ()))
+        if st.params is None:
+            self.consts[st.name] = self.value(body)
+        else:
+            self.fns[st.name] = replace(st, body=body)
+        self.active.discard(st.name)
+
+    def lower(self, e: object, scope: frozenset[str]) -> object:
+        try:
+            out = self._lower(e, scope)
+            if hasattr(e, "pos") and not hasattr(out, "pos"):
+                object.__setattr__(out, "pos", e.pos)
+            self.value(out)         # refuses a division by zero, and a constant no target can hold
+            return out
+        except _Refused as why:
+            self.fail(str(why), e)
+
+    def _lower(self, e: object, scope: frozenset[str]) -> object:
+        if isinstance(e, N.Num):
+            return e
+        if isinstance(e, N.Name):
+            if e.id in scope:
+                return e
+            st = self.defs.get(e.id)
+            if st is None:
+                raise _Refused(f"'{e.id}' needs an argument: {e.id}(x)" if e.id in _BUILTINS else f"'{e.id}' is not defined")
+            if st.params is not None:
+                raise _Refused(f"'{e.id}' is a function; call it with its arguments: {e.id}({', '.join(st.params)})")
+            self.resolve(st)
+            return _num(self.consts[e.id])
+        if isinstance(e, N.Neg):
+            return N.Neg(self.lower(e.expr, scope))
+        if isinstance(e, N.BinOp):
+            if e.op not in _OPERATORS:
+                raise _Refused(f"cannot lower the operator '{e.op}'")
+            left, right = self.lower(e.left, scope), self.lower(e.right, scope)
+            if e.op in ("^", "**"):
+                k = self.value(right)
+                if k is not None:
+                    if k == int(k) and abs(k) > _MAX_WHOLE_POWER:
+                        raise _Refused(f"the exponent {k:g} is beyond {_MAX_WHOLE_POWER}")
+                    right = _num(k)
+                return N.BinOp("^", left, right)
+            return N.BinOp(e.op, left, right)
+        if isinstance(e, N.Call):
+            if not isinstance(e.fn, N.Name):
+                raise _Refused("only a named function can be called")
+            name, st = e.fn.id, self.defs.get(e.fn.id)
+            if st is None and name not in _BUILTINS:
+                raise _Refused(f"the function '{name}' is not defined; the built-in ones are sin, cos, exp and sqrt")
+            if st is not None and st.params is None:
+                raise _Refused(f"'{name}' is a number, not a function")
+            arity = 1 if st is None else len(st.params)
+            if len(e.args) != arity:
+                raise _Refused(f"'{name}' takes {arity} argument{'' if arity == 1 else 's'}, not {len(e.args)}")
+            if st is not None:
+                self.resolve(st)
+            return N.Call(e.fn, tuple(self.lower(a, scope) for a in e.args))
+        if isinstance(e, N.Binder):
+            if e.kind != "grad":
+                raise _Refused(f"cannot lower the binder {_BINDER_SYMBOL.get(e.kind, e.kind)}; only the gradient '[u] is")
+            if len(e.binds) != 1 or not isinstance(e.binds[0], N.BindVar):
+                raise _Refused("differentiate by one variable at a time: '[u] f")
+            var = e.binds[0].name
+            if var not in scope:
+                raise _Refused(f"cannot differentiate by '{var}': it is not a parameter of this function")
+            body = self.lower(e.body, scope)
+            self.operations = 0
+            return self.diff(body, var, e)
+        if isinstance(e, N.App):
+            raise _Refused("this reads as a function applied to a negative; put a space after '-' to subtract" if isinstance(e.arg, N.Neg)
+                           else "two values side by side are not lowered; write a * b to multiply, or f(x) to call")
+        raise _Refused(f"cannot lower {_NOT_LOWERED.get(type(e).__name__, type(e).__name__)}")
+
+    def inline(self, e: N.Call) -> object:
+        fd = self.fns[e.fn.id]
+        self.operations += _size(fd.body)
+        if self.operations > _MAX_OPERATIONS:
+            raise _Refused(f"this gradient expands to more than {_MAX_OPERATIONS} operations; simplify it")
+        return _subst(fd.body, dict(zip(fd.params, e.args)))
+
+    def value(self, e: object, given: tuple[tuple[str, float], ...] = ()) -> float | None:
+        """The number a lowered expression always is, or None when it depends on a parameter that is not given."""
+        key = id(e), given
+        if key not in self.values:
+            self.values[key] = (e, self._value(e, given))        # holding e keeps its id its own
+        return self.values[key][1]
+
+    def _value(self, e: object, given: tuple[tuple[str, float], ...]) -> float | None:
+        if isinstance(e, N.Num):
+            return _finite(float(e.text))
+        if isinstance(e, N.Name):
+            return dict(given).get(e.id)
+        if isinstance(e, N.Neg):
+            x = self.value(e.expr, given)
+            return None if x is None else -x
+        if isinstance(e, N.Call):
+            args = [self.value(a, given) for a in e.args]
+            if e.fn.id in self.fns:
+                fd = self.fns[e.fn.id]
+                return self.value(fd.body, tuple((p, x) for p, x in zip(fd.params, args) if x is not None))
+            if args[0] is None:
+                return None
+            try:
+                return _finite(_BUILTINS[e.fn.id](args[0]))
+            except (OverflowError, ValueError):
+                return _finite(math.inf)
+        x, y = self.value(e.left, given), self.value(e.right, given)
+        if e.op == "/" and y == 0.0 or e.op == "^" and x == 0.0 and y is not None and y < 0.0:
+            raise _Refused("division by zero")
+        if e.op == "^" and y == 0.0:
+            return 1.0
+        if e.op == "*" and 0.0 in (x, y) or e.op == "/" and x == 0.0 or e.op == "-" and e.left == e.right:
+            return 0.0
+        if x is None or y is None:
+            return None
+        if e.op == "^":
+            try:
+                p = x ** y
+            except OverflowError:
+                p = math.inf
+            return _finite(math.nan if isinstance(p, complex) else p)
+        return _finite({"+": x + y, "-": x - y, "*": x * y}[e.op] if e.op != "/" else x / y)
+
+    def diff(self, e: object, var: str, at: object) -> object:
+        """The exact partial derivative of a lowered expression. `at` is where it was asked for."""
+        if isinstance(e, N.Num):
+            return _num(0.0)
+        if isinstance(e, N.Name):
+            return _num(1.0 if e.id == var else 0.0)
+        if isinstance(e, N.Neg):
+            d = self.diff(e.expr, var, at)
+            return _num(0.0) if _is_zero(d) else N.Neg(d)
+        if isinstance(e, N.Call):
+            if e.fn.id in self.fns:
+                return self.diff(self.inline(e), var, at)
+            u = e.args[0]
+            du = self.diff(u, var, at)
+            if _is_zero(du):
+                return du
+            if e.fn.id == "sin":
+                return _mul(N.Call(N.Name("cos"), (u,)), du)
+            if e.fn.id == "cos":
+                return N.Neg(_mul(N.Call(N.Name("sin"), (u,)), du))
+            if e.fn.id == "exp":
+                return _mul(e, du)
+            return N.BinOp("/", du, _mul(_num(2.0), e))         # sqrt
+        dl, dr = self.diff(e.left, var, at), self.diff(e.right, var, at)
         if e.op == "+":
             return _add(dl, dr)
         if e.op == "-":
@@ -168,142 +397,83 @@ def _diff_ast(e: object, var: str, fn_defs: dict[str, N.Def]) -> object:
         if e.op == "/":
             if _is_zero(dr):
                 return N.BinOp("/", dl, e.right)
-            num = _sub(_mul(dl, e.right), _mul(e.left, dr))
-            return N.BinOp("/", num, N.BinOp("^", e.right, _num(2.0)))
-        if e.op in ("^", "**") and isinstance(e.right, N.Num):
-            k = float(e.right.text)
-            if _is_zero(dl) or k == 0.0:
-                return _num(0.0)
-            base_pow = e.left if k == 2.0 else N.BinOp("^", e.left, _num(k - 1.0))
-            return _mul(_mul(_num(k), base_pow), dl)
-        raise ValueError(f"Unsupported power/op in symbolic SEL diff: {e.op}")
-    if isinstance(e, N.Call) and isinstance(e.fn, N.Name):
-        fname = e.fn.id
-        if fname in fn_defs:
-            fd = fn_defs[fname]
-            pnames = [p.id if hasattr(p, "id") else str(p) for p in (fd.params or ())]
-            inlined = _subst(fd.body, dict(zip(pnames, e.args)))
-            return _diff_ast(inlined, var, fn_defs)
-        u = e.args[0]
-        du = _diff_ast(u, var, fn_defs)
-        if _is_zero(du):
+            return N.BinOp("/", _sub(_mul(dl, e.right), _mul(e.left, dr)), N.BinOp("^", e.right, _num(2.0)))
+        k = self.value(e.right)
+        if k is None:
+            if _is_zero(dl) and _is_zero(dr):
+                return dl
+            self.fail("cannot differentiate a power whose exponent is not a constant", e, at)
+        if _is_zero(dl) or k == 0.0:
             return _num(0.0)
-        if fname == "sin":
-            return _mul(N.Call(N.Name("cos"), (u,)), du)
-        if fname == "cos":
-            return N.Neg(_mul(N.Call(N.Name("sin"), (u,)), du))
-        if fname == "exp":
-            return _mul(N.Call(N.Name("exp"), (u,)), du)
-        if fname == "sqrt":
-            return N.BinOp("/", du, _mul(_num(2.0), N.Call(N.Name("sqrt"), (u,))))
-    if isinstance(e, N.Binder) and e.kind == "grad":
-        inner_var = e.binds[0].name if hasattr(e.binds[0], "name") else str(e.binds[0])
-        resolved_inner = _expand_binders(e.body, fn_defs)
-        d_inner = _diff_ast(resolved_inner, inner_var, fn_defs)
-        return _diff_ast(d_inner, var, fn_defs)
-    raise ValueError(f"Unsupported SEL node in symbolic diff: {e!r}")
+        return _mul(_mul(_num(k), e.left if k == 2.0 else N.BinOp("^", e.left, _num(k - 1.0))), dl)
 
 
-def _expand_binders(e: object, fn_defs: dict[str, N.Def]) -> object:
-    """Resolve every `'[x] body` gradient binder into pure closed-form algebraic AST nodes."""
-    if isinstance(e, (N.Num, N.Name)):
-        return e
-    if isinstance(e, N.Neg):
-        return N.Neg(_expand_binders(e.expr, fn_defs))
-    if isinstance(e, N.BinOp):
-        return N.BinOp(e.op, _expand_binders(e.left, fn_defs), _expand_binders(e.right, fn_defs))
-    if isinstance(e, N.Call):
-        return N.Call(e.fn, tuple(_expand_binders(a, fn_defs) for a in e.args))
-    if isinstance(e, N.Binder) and e.kind == "grad":
-        var = e.binds[0].name if hasattr(e.binds[0], "name") else str(e.binds[0])
-        inner = _expand_binders(e.body, fn_defs)
-        return _diff_ast(inner, var, fn_defs)
-    raise ValueError(f"Unsupported SEL binder in world fabric lowering: {e!r}")
+def _mangle(name: str) -> str:
+    return re.sub("_(?=_)", "_x5f", name)       # GLSL and WGSL reserve a double underscore
 
 
-def _called_names(e: object) -> set[str]:
-    if isinstance(e, N.Neg):
-        return _called_names(e.expr)
-    if isinstance(e, N.BinOp):
-        return _called_names(e.left) | _called_names(e.right)
-    if isinstance(e, N.Call):
-        names = {e.fn.id} if isinstance(e.fn, N.Name) else set()
-        return names.union(*(_called_names(a) for a in e.args))
-    if isinstance(e, N.Binder):
-        return _called_names(e.body)
-    return set()
-
-
-def _close_defs(defs: dict[str, N.Def], consts: dict[str, float]) -> dict[str, N.Def]:
-    """Reduce every body to closed form over its own parameters, callees before callers.
-
-    Constants and gradient binders are resolved in the scope of the definition they are written
-    in, so inlining a call can neither capture a constant nor rebind a gradient variable. A
-    parameter or a bound variable hides a constant of the same name.
-    """
-    closed: dict[str, N.Def] = {}
-    active: set[str] = set()
-
-    def close(name: str) -> None:
-        if name in closed:
-            return
-        if name in active:
-            raise ValueError(f"Recursive SEL definition: {name}")
-        active.add(name)
-        fd = defs[name]
-        for callee in sorted(_called_names(fd.body) & defs.keys()):
-            close(callee)
-        params = {p.id if hasattr(p, "id") else str(p) for p in (fd.params or ())}
-        scope = {k: _num(v) for k, v in consts.items() if k not in params}
-        body = _expand_binders(_subst(fd.body, scope), closed)
-        # a derivative by a constant's own name leaves that name free: it is the constant again
-        closed[name] = replace(fd, body=_subst(body, scope))
-
-    for name in defs:
-        close(name)
-    return {name: closed[name] for name in defs}
-
-
-def _fmt_f(txt: str) -> str:
+def _fmt_f(txt: str, target: str) -> str:
+    """A number with all the precision the target holds: 64-bit in NumPy and JavaScript, 32-bit elsewhere."""
     val = float(txt)
-    s = f"{val:.8g}"
-    if "." not in s and "e" not in s and "E" not in s:
+    s = repr(val) if target in ("numpy", "js") else "0.0" if abs(val) < _F32_TINY else f"{val:.9g}"
+    if "." not in s and "e" not in s:
         s += ".0"
-    return s
+    return f"({s})" if s.startswith("-") else s
 
 
-def _lower_expr(e: object, target: str, fn_names: set[str]) -> str:
+def _lower_expr(e: object, target: str, fn_names: set[str], powers: dict[int, str]) -> str:
+    """Source text of a lowered expression. Whole powers from the 4th up are calls, named in `powers`."""
     if isinstance(e, N.Num):
-        return _fmt_f(e.text)
+        return _fmt_f(e.text, target)
     if isinstance(e, N.Name):
-        return e.id
+        return f"p_{_mangle(e.id)}"         # a parameter may be called what a target reserves
     if isinstance(e, N.Neg):
-        return f"(-{_lower_expr(e.expr, target, fn_names)})"
+        return f"(-{_lower_expr(e.expr, target, fn_names, powers)})"
+    prefix = {"numpy": "np.", "js": "Math."}.get(target, "")
     if isinstance(e, N.BinOp):
-        lhs = _lower_expr(e.left, target, fn_names)
-        rhs = _lower_expr(e.right, target, fn_names)
-        if e.op in ("^", "**"):
-            if isinstance(e.right, N.Num) and float(e.right.text) == 2.0:
-                return f"(({lhs}) * ({lhs}))"
-            if isinstance(e.right, N.Num) and float(e.right.text) == 3.0:
-                return f"(({lhs}) * ({lhs}) * ({lhs}))"
-            if target == "numpy":
-                return f"np.power({lhs}, {rhs})"
-            if target == "js":
-                return f"Math.pow({lhs}, {rhs})"
-            return f"pow({lhs}, {rhs})"
-        return f"({lhs} {e.op} {rhs})"
-    if isinstance(e, N.Call) and isinstance(e.fn, N.Name):
-        fn = e.fn.id
-        args = ", ".join(_lower_expr(a, target, fn_names) for a in e.args)
-        if fn in fn_names:
-            return f"sel_{fn}({args})"
-        if target == "numpy":
-            return f"np.{fn}({args})"
-        if target == "js":
-            return f"Math.{fn}({args})"
-        return f"{fn}({args})"
-    raise ValueError(f"Unsupported AST node for {target}: {e!r}")
+        lhs = _lower_expr(e.left, target, fn_names, powers)
+        if e.op == "^":
+            if not isinstance(e.right, N.Num) or float(e.right.text) % 1.0:
+                return f"{prefix}{'power' if target == 'numpy' else 'pow'}({lhs}, {_lower_expr(e.right, target, fn_names, powers)})"
+            # products: a GPU's pow() refuses a negative base
+            k = int(float(e.right.text))
+            n = abs(k)
+            out = "1.0" if n == 0 else f"({' * '.join([f'({lhs})'] * n)})" if n <= 3 else f"{powers[n]}({lhs})"
+            return f"(1.0 / {out})" if k < 0 else out
+        return f"({lhs} {e.op} {_lower_expr(e.right, target, fn_names, powers)})"
+    args = ", ".join(_lower_expr(a, target, fn_names, powers) for a in e.args)
+    return f"sel_{_mangle(e.fn.id)}({args})" if e.fn.id in fn_names else f"{prefix}{e.fn.id}({args})"
+
+
+def _whole_powers(e: object) -> set[int]:
+    """The whole powers from the 4th up in an expression, and those their products are made of."""
+    if isinstance(e, N.Neg):
+        return _whole_powers(e.expr)
+    if isinstance(e, N.Call):
+        return set().union(*map(_whole_powers, e.args))
+    if not isinstance(e, N.BinOp):
+        return set()
+    found = _whole_powers(e.left) | _whole_powers(e.right)
+    if e.op == "^" and isinstance(e.right, N.Num) and float(e.right.text) % 1.0 == 0.0:
+        n = abs(int(float(e.right.text)))
+        while n > 3:
+            found.add(n)
+            n //= 2
+    return found
+
+
+_CPP_HEAD = """// Auto-compiled from sel/world_fabric.sel (100% MIT)
+#ifdef __METAL_VERSION__
+#include <metal_stdlib>
+using namespace metal;
+#else
+#include <cmath>
+using std::cos;
+using std::exp;
+using std::pow;
+using std::sin;
+using std::sqrt;
+#endif"""
 
 
 class CompiledSelFabric:
@@ -312,58 +482,83 @@ class CompiledSelFabric:
     def __init__(self, sel_path: Path = WORLD_FABRIC_SEL_PATH) -> None:
         self.sel_path = sel_path
         self.sel_source = sel_path.read_text(encoding="utf-8")
+        try:
+            self._compile()
+        except (RecursionError, MemoryError, SyntaxError) as too_deep:     # Python's own compiler gives up in any of these ways
+            raise SelCompileError("the source is nested too deeply to compile", (1, 1), self.sel_source) from too_deep
+
+    def _compile(self) -> None:
         stmts = sel.parse(self.sel_source)
-        self.consts: dict[str, float] = {}
-        raw_fns: dict[str, N.Def] = {}
-        for st in stmts:
-            if isinstance(st, N.Def):
-                if st.params is None and st.index is None:
-                    if isinstance(st.body, N.Num):
-                        self.consts[st.name] = float(st.body.text)
-                    elif isinstance(st.body, N.Neg) and isinstance(st.body.expr, N.Num):
-                        self.consts[st.name] = -float(st.body.expr.text)
-                elif st.params is not None:
-                    raw_fns[st.name] = st
-        self.expanded_fns: dict[str, tuple[list[str], object]] = {}
-        for name, fd in _close_defs(raw_fns, self.consts).items():
-            pnames = [p.id if hasattr(p, "id") else str(p) for p in (fd.params or ())]
-            self.expanded_fns[name] = (pnames, fd.body)
+        if sel is not _bundled and not all(hasattr(st, "pos") for st in stmts):
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                _copy_positions(tuple(stmts), tuple(_bundled.parse(self.sel_source)))
+        lowered = _Lowering(stmts, self.sel_source)
+        self.consts: dict[str, float] = {n: lowered.consts[n] for n in lowered.defs if n in lowered.consts}
+        self.expanded_fns: dict[str, tuple[list[str], object]] = {
+            n: (list(lowered.fns[n].params), lowered.fns[n].body) for n in lowered.defs if n in lowered.fns
+        }
+        prefix = "sel_ipow"
+        while any(f"sel_{_mangle(n)}".startswith(prefix) for n in self.expanded_fns):
+            prefix += "w"
+        self._powers = {n: f"{prefix}{n}" for n in sorted(set().union(*(_whole_powers(body) for _, body in self.expanded_fns.values())))}
         self._numpy_env: dict[str, Callable[..., np.ndarray | float]] = {}
         self._compile_numpy_runtime()
 
+    def _functions(self, target: str) -> Iterator[tuple[str, list[str], str]]:
+        """Name, parameters and body of every function a target needs, each after the ones it calls."""
+        for n, name in self._powers.items():         # x^n is (x*x)^(n/2), times x when n is odd
+            half = _lower_expr(N.BinOp("^", N.Name("x"), N.Num(str(n // 2))), target, set(), self._powers).replace("p_x", "p_x * p_x")
+            yield name, ["p_x"], f"(p_x * {half})" if n % 2 else half
+        fn_names, done = set(self.expanded_fns), set()
+
+        def calls(e: object) -> Iterator[str]:
+            if isinstance(e, N.Neg):
+                yield from calls(e.expr)
+            elif isinstance(e, N.BinOp):
+                yield from calls(e.left)
+                yield from calls(e.right)
+            elif isinstance(e, N.Call):
+                if e.fn.id in fn_names:
+                    yield e.fn.id
+                for a in e.args:
+                    yield from calls(a)
+
+        def visit(name: str) -> Iterator[tuple[str, list[str], str]]:
+            if name in done:
+                return
+            done.add(name)
+            params, body = self.expanded_fns[name]
+            for callee in calls(body):
+                yield from visit(callee)
+            yield f"sel_{_mangle(name)}", [f"p_{_mangle(p)}" for p in params], _lower_expr(body, target, fn_names, self._powers)
+
+        for name in self.expanded_fns:
+            yield from visit(name)
+
     def _compile_numpy_runtime(self) -> None:
-        fn_names = set(self.expanded_fns.keys())
-        lines = ["import numpy as np"]
-        for name, (pnames, body) in self.expanded_fns.items():
-            expr = _lower_expr(body, "numpy", fn_names)
-            lines.append(f"def sel_{name}({', '.join(pnames)}):\n    return {expr}")
-        ns: dict[str, object] = {}
-        exec("\n\n".join(lines), ns)
-        for name in fn_names:
-            self._numpy_env[name] = ns[f"sel_{name}"]  # type: ignore[assignment]
+        ns: dict[str, object] = {"np": np}
+        exec("\n\n".join(f"def {name}({', '.join(params)}):\n    return {expr}" for name, params, expr in self._functions("numpy")), ns)
+        for name in self.expanded_fns:
+            self._numpy_env[name] = ns[f"sel_{_mangle(name)}"]  # type: ignore[assignment]
 
     def call(self, fn_name: str, *args: np.ndarray | float) -> np.ndarray | float:
         return self._numpy_env[fn_name](*args)
 
     def emit_targets(self) -> dict[str, str]:
-        fn_names = set(self.expanded_fns.keys())
         cpp_metal, glsl, wgsl, js = (
-            ["// Auto-compiled from sel/world_fabric.sel (100% MIT)"],
+            [_CPP_HEAD],
             ["#version 300 es\nprecision highp float;\n// Auto-compiled from sel/world_fabric.sel"],
             ["// Auto-compiled from sel/world_fabric.sel"],
             ["// Auto-compiled from sel/world_fabric.sel (ESM)"],
         )
-        for name, (pnames, body) in self.expanded_fns.items():
-            c_params = ", ".join(f"float {p}" for p in pnames)
-            w_params = ", ".join(f"{p}: f32" for p in pnames)
-            j_params = ", ".join(pnames)
-            c_expr = _lower_expr(body, "c", fn_names)
-            w_expr = _lower_expr(body, "wgsl", fn_names)
-            j_expr = _lower_expr(body, "js", fn_names)
-            cpp_metal.append(f"inline float sel_{name}({c_params}) {{\n  return {c_expr};\n}}")
-            glsl.append(f"float sel_{name}({c_params}) {{\n  return {c_expr};\n}}")
-            wgsl.append(f"fn sel_{name}({w_params}) -> f32 {{\n  return {w_expr};\n}}")
-            js.append(f"export function sel_{name}({j_params}) {{\n  return {j_expr};\n}}")
+        for name, params, expr in self._functions("c"):
+            c_params = ", ".join(f"float {p}" for p in params)
+            cpp_metal.append(f"inline float {name}({c_params}) {{\n  return {expr};\n}}")
+            glsl.append(f"float {name}({c_params}) {{\n  return {expr};\n}}")
+            wgsl.append(f"fn {name}({', '.join(f'{p}: f32' for p in params)}) -> f32 {{\n  return {expr};\n}}")
+        for name, params, expr in self._functions("js"):
+            js.append(f"export function {name}({', '.join(params)}) {{\n  return {expr};\n}}")
         return {
             "cpp_metal": "\n\n".join(cpp_metal) + "\n",
             "webgl2_glsl": "\n\n".join(glsl) + "\n",
@@ -389,7 +584,7 @@ def synthesize_tileable_textures(
     du = np.asarray(DEFAULT_FABRIC.call("bump_du", uu, vv, phase), dtype=np.float32)
     dv = np.asarray(DEFAULT_FABRIC.call("bump_dv", uu, vv, phase), dtype=np.float32)
     bump = ((fbm - fbm.min()) / max(float(fbm.max() - fbm.min()), 1e-6)).astype(np.float32)
-    nx, ny, nz = -du, -dv, np.ones_like(du)
+    nx, ny, nz = -du, dv, np.ones_like(du)       # OpenGL: green is up the image, and v runs down it
     inv_len = 1.0 / np.maximum(np.sqrt(nx * nx + ny * ny + nz * nz), 1e-6)
     normals = np.stack([nx * inv_len, ny * inv_len, nz * inv_len], axis=-1).astype(np.float32)
     channels = [
@@ -429,7 +624,7 @@ def synthesize_equirect_skybox(
 
 
 # Building surfaces (`world_fabric.sel` section 9): what each is called in the .sel, its
-# colours from dark to light, and its size in metres for one 2*pi tile.
+# colours from dark to light, its size in metres for one 2*pi tile, and its roughness from dark to light.
 @dataclass(frozen=True)
 class BuildingSurface:
     key: str
@@ -438,17 +633,38 @@ class BuildingSurface:
     light: tuple[float, float, float]
     tile_m: float
     rust: tuple[float, float, float] | None = None
+    rough: tuple[float, float] = (0.9, 0.9)
 
 
 BUILDING_SURFACES: dict[str, BuildingSurface] = {
-    "concrete": BuildingSurface("concrete", "Board-formed cast concrete", (0.46, 0.45, 0.43), (0.80, 0.79, 0.76), 4.0),
-    "block": BuildingSurface("block", "Concrete block", (0.44, 0.44, 0.42), (0.78, 0.77, 0.74), 3.2),
+    "concrete": BuildingSurface("concrete", "Board-formed cast concrete", (0.46, 0.45, 0.43), (0.80, 0.79, 0.76), 4.0, rough=(0.92, 0.78)),
+    "block": BuildingSurface("block", "Concrete block", (0.44, 0.44, 0.42), (0.78, 0.77, 0.74), 3.2, rough=(0.95, 0.85)),
     "corrugated": BuildingSurface("corrugated", "Corrugated galvanised steel", (0.50, 0.53, 0.55), (0.68, 0.70, 0.71), 6.0,
-                                  rust=(0.45, 0.22, 0.10)),
-    "plate": BuildingSurface("plate", "Riveted steel plate", (0.22, 0.25, 0.28), (0.52, 0.56, 0.60), 8.0),
+                                  rust=(0.45, 0.22, 0.10), rough=(0.42, 0.30)),
+    "plate": BuildingSurface("plate", "Riveted steel plate", (0.22, 0.25, 0.28), (0.52, 0.56, 0.60), 8.0, rough=(0.55, 0.34)),
     # 6 bays of 2 m, 4 floors of 3.5 m
-    "glass": BuildingSurface("glass", "Glass curtain wall", (0.07, 0.13, 0.19), (0.74, 0.77, 0.80), 13.0),
+    "glass": BuildingSurface("glass", "Glass curtain wall", (0.07, 0.13, 0.19), (0.74, 0.77, 0.80), 13.0, rough=(0.04, 0.35)),
 }
+
+
+RUST_ROUGHNESS = 0.9
+
+
+def _tone_and_rust(surf: BuildingSurface, uu: np.ndarray, vv: np.ndarray, phase: float) -> tuple[np.ndarray, np.ndarray | float]:
+    """How far each texel is from the dark end of a surface to the light one, and how much of it is rust."""
+    if surf.rust is None:
+        return np.clip(np.asarray(DEFAULT_FABRIC.call(f"{surf.key}_tone", uu, vv, phase)), 0.0, 1.0), 0.0
+    rust = np.clip((np.asarray(DEFAULT_FABRIC.call("corrugated_rust", uu, vv, phase)) - 0.25) * 1.8, 0.0, 1.0)
+    return 0.5 + 0.5 * np.asarray(DEFAULT_FABRIC.call("concrete_mottle", uu, vv, phase)), rust
+
+
+def synthesize_building_roughness(key: str = "concrete", size: int = 256, seed: int = 42) -> np.ndarray:
+    """The roughness map (float32, 0..1) that goes with `synthesize_building_surface` of the same key, size and seed."""
+    surf = BUILDING_SURFACES[key]
+    u = np.linspace(0.0, 2.0 * math.pi, size, endpoint=False)
+    tone, rust = _tone_and_rust(surf, *np.meshgrid(u, u, indexing="xy"), float(seed % 997) * 0.173)
+    dark, light = surf.rough
+    return np.clip((1.0 - rust) * (dark + (light - dark) * tone) + rust * RUST_ROUGHNESS, 0.0, 1.0).astype(np.float32)
 
 
 def synthesize_building_surface(
@@ -458,7 +674,8 @@ def synthesize_building_surface(
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Evaluate a `.sel` building surface into a tileable albedo (uint8), height and analytical normal map.
 
-    The normals come from the surface's own `'[u]` / `'[v]` derivatives in `world_fabric.sel`.
+    The normals come from the surface's own `'[u]` / `'[v]` derivatives in `world_fabric.sel`, in the OpenGL
+    convention: green is brighter where the surface faces the top of the image.
     Corrugated steel takes its colour from `corrugated_rust`; the others from their `_tone`.
     """
     surf = BUILDING_SURFACES[key]
@@ -470,16 +687,14 @@ def synthesize_building_surface(
     dv = np.asarray(DEFAULT_FABRIC.call(f"{key}_dv", uu, vv, phase), dtype=np.float64)
     # d/du of the height per tile, scaled to a slope per pixel-ish so the bump reads at any size
     k = 1.0 / 16.0
-    nx, ny, nz = -du * k, -dv * k, np.ones_like(du)
+    nx, ny, nz = -du * k, dv * k, np.ones_like(du)
     inv_len = 1.0 / np.sqrt(nx * nx + ny * ny + nz * nz)
     normals = np.stack([nx * inv_len, ny * inv_len, nz * inv_len], axis=-1).astype(np.float32)
     dark, light = np.array(surf.dark), np.array(surf.light)
+    tone, rust = _tone_and_rust(surf, uu, vv, phase)
+    rgb = dark + (light - dark) * tone[..., None]
     if surf.rust is not None:
-        rust = np.clip((np.asarray(DEFAULT_FABRIC.call("corrugated_rust", uu, vv, phase)) - 0.25) * 1.8, 0.0, 1.0)[..., None]
-        sheen = 0.5 + 0.5 * np.asarray(DEFAULT_FABRIC.call("concrete_mottle", uu, vv, phase))[..., None]
-        rgb = (1.0 - rust) * (dark + (light - dark) * sheen) + rust * np.array(surf.rust)
-    else:
-        tone = np.clip(np.asarray(DEFAULT_FABRIC.call(f"{key}_tone", uu, vv, phase)), 0.0, 1.0)[..., None]
-        rgb = dark + (light - dark) * tone
+        rust = np.asarray(rust)[..., None]
+        rgb = (1.0 - rust) * rgb + rust * np.array(surf.rust)
     albedo = np.clip(rgb * 255.0, 0.0, 255.0).astype(np.uint8)
     return albedo, height.astype(np.float32), normals

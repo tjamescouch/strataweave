@@ -25,7 +25,7 @@ exposes:
 
 ## invariants
 
-- `fbm_weave`, the five building surfaces, and their slopes, tones, and rust repeat every `2 * pi` in `u` and in `v` within `1e-9`; largest measured is `2e-11` [partial: the tests check only the five building heights]
+- `fbm_weave`, the five building surfaces, and their slopes, tones, and rust repeat every `2 * pi` in `u` and in `v` within `1e-9`; largest measured is `2e-11`
 - `sky_cloud_field` and `sky_aurora_ribbon` repeat every `2 * pi` in `theta`, so a skybox closes on itself
 - the silk and caustic surfaces do not repeat
 - every tangent derivative definition (`bump_du`, `bump_dv`, `terrain_dx`, `terrain_dz`, `silk_du`, `silk_dv`, `<surface>_du`, `<surface>_dv`) is declared as a symbolic gradient binder over its corresponding height or manifold function rather than a separate manual formula

@@ -66,8 +66,9 @@ async function look({ s }) {
 }
 
 /** The raw values the shader computes: map 1 is (normal, height), map 2 is (h, dh/du, dh/dv, laplacian). */
-async function raw({ s }, name, map, size) {
+async function raw({ s }, name, map, size, anim) {
   const base = s.uniforms(), all = new Float32Array(size * size * 4);
+  if (anim) base.set(anim, OFFSETS.anim);      // phase, seed, time and frequency of the caller's own, not of the moment
   for await (const { row, data } of s.backend.bake(s.live.program, size, (at) => { const u = base.slice(); u.set([map, at, size, 0], OFFSETS.bake); return u; })) all.set(data, row * size * 4);
   await send(`/file/${name}`, all);
   const at = (k, n) => [...base.slice(OFFSETS[k], OFFSETS[k] + n)];
@@ -174,6 +175,16 @@ ${names.map((f, i) => `  if (U.v[0].x < ${i}.5) { return vec4f(sel_${f}(${args(f
     return out;
   },
 
+  /** What every view's own shader computes, at one moment that is the same on every run. */
+  async raws() {
+    const st = await open("preset=silk", 300, 300), out = { backend: st.s.backend.name, raw: [] };
+    for (const key of Object.keys(PRESETS)) if (key !== "file" && key !== "sky") {
+      await show(st, key);
+      for (const map of [1, 2]) out.raw.push({ preset: key, ...await raw(st, `${key}-${map}`, map, 128, [7.266, 42, 12.5, 1]) });
+    }
+    return out;
+  },
+
   /** Maps above the smallest size. job.sizes: [[preset, size], ...] */
   async sizes() {
     const st = await open("preset=concrete", 700, 520);
@@ -188,12 +199,24 @@ ${names.map((f, i) => `  if (U.v[0].x < ${i}.5) { return vec4f(sel_${f}(${args(f
   async exports() {
     const st = await open("preset=strata", 700, 520), out = { files: [], said: {} };
     const save = async (name, map, format, size) => { const blob = await st.s.makeMap(map, format, size); await send(`/file/${name}`, blob); out.files.push(name); };
-    for (const [key, biome, seed] of [["strata", "desert", 42], ["concrete", null, 11], ["corrugated", null, 42], ["glass", null, 42]]) {
+    for (const [key, biome, seed] of [["strata", "desert", 42], ["concrete", null, 11], ["block", null, 42], ["corrugated", null, 42], ["plate", null, 42], ["glass", null, 42]]) {
       await show(st, key);
       if (biome) change(st, st.$("biome"), biome);
       change(st, st.$("seed"), String(seed), "input");
       for (const map of ["albedo", "height", "normal"]) for (const format of ["png", "exr"]) await save(`${key}-${map}.${format}`, map, format, 256);
     }
+    // files that must say how to make them again: the reader's own surface with every number moved, and terrain
+    await show(st, "own");
+    st.s.editor.text = `-- ∂h/∂u, naïve\n${st.s.editor.text}`;
+    st.s.recompile(); await st.s.idle();
+    for (const [id, v] of [["seed", "1234"], ["s-phase", "1.3"], ["s-frequency", "2.5"], ["s-normal", "1.7"], ["s-x-k", "4.35"]]) change(st, st.$(id), v, "input");
+    for (const map of ["height", "normal"]) for (const format of ["png", "exr"]) await save(`own-${map}.${format}`, map, format, 256);
+    await show(st, "terrain");
+    for (const map of ["height", "normal"]) await save(`terrain-${map}.exr`, map, "exr", 256);
+    for (const map of ["height", "normal"]) await save(`terrain-${map}.png`, map, "png", 256);
+    await show(st, "sky");
+    for (const format of ["png", "exr"]) await save(`sky-albedo.${format}`, "albedo", format, 256);
+    for (const [id, v] of [["s-phase", "0"], ["s-frequency", "1"], ["s-normal", "1"]]) change(st, st.$(id), v, "input");      // these stay when the preset changes
     await show(st, "concrete");
     await save("tall.png", "height", "png", 512);          // more than one strip
     await save("tall.exr", "height", "exr", 512);
@@ -208,6 +231,16 @@ ${names.map((f, i) => `  if (U.v[0].x < ${i}.5) { return vec4f(sel_${f}(${args(f
     out.said.tiles = await press();
     await show(st, "silk");
     out.said.seam = await press();
+    await show(st, "terrain");
+    out.said.terrain = await press();
+    for (const [key, name, text] of [["own", "whole", "h(u, v) = sin(2.0 * u) * cos(v)"], ["own", "kink", "h(u, v) = u * (6.283185307179586 - u)"],
+      ["concrete", "tone", "concrete_height(u, v) = 0.1 * sin(u)\nconcrete_tone(u, v) = 0.5 + 0.4 * cos(0.5 * u)"]]) {
+      await show(st, key);
+      st.s.editor.text = text;
+      st.s.recompile(); await st.s.idle();
+      out.said[name] = await press();
+    }
+    await show(st, "own");
     st.s.editor.text = "h(u, v) = 1.0 / sin(0.0 * u)";       // a division by zero the compiler can see
     st.s.recompile(); await st.s.idle();
     out.said.stale = await press();

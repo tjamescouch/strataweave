@@ -19,7 +19,7 @@ zero-backend static browser workbench (`viewer/index.html`) for live `.sel` diff
 - run in every browser that has WebGPU or WebGL2 [partial: only Chrome has been tried]
 - export albedo, height, and normal maps in strips of at most `256` rows, so a `4096` px map is never held whole as floats
 - export a silk or caustic map that tiles [partial: these surfaces are not `2 * pi`-periodic in the `.sel`; the page says there is a seam]
-- say when any other exported map does not tile [partial: the notice appears when opposite edges differ by more than `1e-6` of the height range, as at a frequency of `1.25`, but never for terrain, which does not tile either]
+- say when any other exported map does not tile
 - bake and export looping time-varying `3`D `(u, v, t)` animated fabric, ocean wave, and spectral caustic flipbook sheets or WebM video clips directly in the browser [not-implemented: time-varying 3D (u, v, t) animated fabric & ocean caustic flipbook/WebM export]
 - fit `.sel` surface parameters (`@`) directly in the studio against a user-dropped reference normal or height photograph via WebGPU gradient descent [not-implemented: inverse material parameter fitting (@) matching a reference normal/height photo via differentiable .sel rendering]
 
@@ -54,9 +54,9 @@ depends on:
 | normal, each component | `1e-3` | `8e-5` |
 | normal length | `1` within `1e-5`, `z > 0` | `2e-7` |
 
-- WebGPU and WebGL2 on one gpu agree within `2e-5` in height and slope [partial: tested on an Apple M3 Ultra only, where the largest difference is `4e-6`]
+- WebGPU and WebGL2 on one gpu agree within `2e-5` in height and slope [partial: tested on an Apple M3 Ultra only, where the largest difference is `1.6e-5` m in the height of terrain and `9e-6` elsewhere]
 - every other function of [world-fabric](world-fabric.md) agrees with Python on the gpu within the same bounds
 - at frequency `1`, phase `0`, and normal scale `1`, an exported map of `256` to `4096` px equals the one from [texture-synthesizer](texture-synthesizer.md): albedo within `1` step of `255`, EXR height within `2e-4`, EXR normal within `1e-3`, and PNG normal and height within `0.7` step [partial: the tests cover the desert weave and all five building surfaces up to `1024` px, with `glass` at `2048` px and `plate` at `4096` px compared at the texels a `1024` px map shares]
 - frequency, phase, normal scale, and seed change an exported map; tiling, relief, and shape do not
-- a file names what it takes to make it again [partial: a PNG names the surface, seed, and phase, but not frequency, normal scale, or extra parameters; an EXR names nothing]
+- a file names what it takes to make it again
 - a map with a `NaN` or infinite texel is never saved
