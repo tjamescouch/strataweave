@@ -9,6 +9,7 @@ from strataweave import (
     BUILDING_SURFACES,
     DEFAULT_FABRIC,
     WORLD_FABRIC_SEL_PATH,
+    synthesize_building_roughness,
     synthesize_building_surface,
     synthesize_equirect_skybox,
     synthesize_tileable_textures,
@@ -136,6 +137,18 @@ other_scope(u) = '[k] f(u)
                 with self.subTest(target=target, function=name):
                     self.assertAlmostEqual(float(call(name, *args)), want)
 
+    def test_normal_maps_are_opengl_ones(self) -> None:
+        """Green is bright where the surface faces the top of the image: where the height falls towards row 0."""
+        for name, make in ((k, synthesize_building_surface) for k in BUILDING_SURFACES):
+            with self.subTest(surface=name):
+                _, height, normals = make(name, 512, 3)
+                down, right = np.roll(height, -1, 0) - np.roll(height, 1, 0), np.roll(height, -1, 1) - np.roll(height, 1, 1)
+                self.assertGreater(np.corrcoef(normals[..., 1].ravel(), down.ravel())[0, 1], 0.5)
+                self.assertLess(np.corrcoef(normals[..., 0].ravel(), right.ravel())[0, 1], -0.5)
+        _, bump, normals = synthesize_tileable_textures("jungle", 256, 3)
+        down = np.roll(bump, -1, 0) - np.roll(bump, 1, 0)
+        self.assertGreater(np.corrcoef(normals[..., 1].ravel(), down.ravel())[0, 1], 0.5)
+
     def test_building_surfaces_tile_and_their_bump_normals_are_the_sel_derivatives(self) -> None:
         self.assertEqual(set(BUILDING_SURFACES), {"concrete", "block", "corrugated", "plate", "glass"})
         rng = np.random.default_rng(3)
@@ -157,6 +170,15 @@ other_scope(u) = '[k] f(u)
             self.assertEqual(albedo.shape, (64, 64, 3))
             self.assertEqual(height.shape, (64, 64))
             self.assertTrue(np.allclose(np.linalg.norm(normals, axis=-1), 1.0, atol=1e-5))
+            rough = synthesize_building_roughness(key, size=64, seed=5)
+            dark, light = BUILDING_SURFACES[key].rough
+            self.assertEqual((rough.shape, rough.dtype), ((64, 64), np.float32))
+            self.assertTrue(min(dark, light) - 1e-6 <= rough.min() < rough.max() <= max(dark, light, 0.9 if key == "corrugated" else 0.0) + 1e-6, key)
+        # rust is as rough as rust wherever it covers the steel
+        albedo, rough = synthesize_building_surface("corrugated", 256, 5)[0].astype(int), synthesize_building_roughness("corrugated", 256, 5)
+        self.assertGreater(rough.max(), max(BUILDING_SURFACES["corrugated"].rough) + 0.2)
+        rusty = albedo[..., 0] - albedo[..., 2] > 60
+        self.assertGreater(rough[rusty].min(), rough[~rusty].mean())
         targets = DEFAULT_FABRIC.emit_targets()
         for key in BUILDING_SURFACES:
             self.assertIn(f"float sel_{key}_du(", targets["webgl2_glsl"])

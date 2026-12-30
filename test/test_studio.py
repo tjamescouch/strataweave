@@ -186,7 +186,7 @@ s_dv(u, v) = '[v] s(u, v)"""
         self.assertEqual(list(got["surfaces"]), list(BUILDING_SURFACES))
         for k, p in BUILDING_SURFACES.items():
             s = got["surfaces"][k]
-            self.assertEqual([s["label"], s["dark"], s["light"], s["tile"], s.get("rust")], [p.label, list(p.dark), list(p.light), p.tile_m, list(p.rust) if p.rust else None])
+            self.assertEqual([s["label"], s["dark"], s["light"], s["tile"], s.get("rust"), s["rough"]], [p.label, list(p.dark), list(p.light), p.tile_m, list(p.rust) if p.rust else None, list(p.rough)])
         for k, p in got["presets"].items():
             with self.subTest(preset=k):
                 self.assertEqual((p["errors"], p["warnings"]), ([], []))
@@ -256,7 +256,7 @@ class Browser:
                     for c, want in enumerate((z, du, dv, lap)):
                         np.testing.assert_allclose(data[..., c], want, atol=max(2e-3 if c else 2e-4, 2e-4 * float(np.abs(want).max())), rtol=0)
                 else:
-                    want = np.stack([-du * r["scale"], -dv * r["scale"], np.ones_like(z)], -1)
+                    want = np.stack([-du * r["scale"], dv * r["scale"], np.ones_like(z)], -1)      # green is up the image
                     want /= np.linalg.norm(want, axis=-1, keepdims=True)
                     np.testing.assert_allclose(data[..., :3], want, atol=1e-3, rtol=0)
                     np.testing.assert_allclose(np.linalg.norm(data[..., :3], axis=-1), 1.0, atol=1e-5)
@@ -271,7 +271,7 @@ class Browser:
 
     def test_exported_files_read_back_as_pythons_maps(self):
         got = self.answer("exports", large=not chrome.software())
-        for key, seed in (("strata", 42), ("concrete", 11), ("corrugated", 42), ("glass", 42)):
+        for key, seed in (("strata", 42), ("concrete", 11), ("block", 42), ("corrugated", 42), ("plate", 42), ("glass", 42)):
             albedo, height, normals = synthesize_tileable_textures("desert", 256, seed) if key == "strata" else synthesize_building_surface(key, 256, seed)
             with self.subTest(surface=key):
                 png = {m: self.decode(got, f"{key}-{m}.png") for m in ("albedo", "height", "normal")}
@@ -303,14 +303,82 @@ class Browser:
             self.assertEqual((normal.shape, large.shape), ((4096, 4096, 4), (4096, 4096)))
             np.testing.assert_allclose(large[::8, ::8], tall, atol=2e-5)
 
+    @staticmethod
+    def notes(data):
+        """The text a PNG or an EXR carries, read as the formats define it."""
+        out = {}
+        if data[:4] == b"\x89PNG":
+            at = 8
+            while at < len(data):
+                size, kind = int.from_bytes(data[at:at + 4], "big"), data[at + 4:at + 8]
+                if kind == b"iTXt":
+                    key, rest = data[at + 8:at + 8 + size].split(b"\0", 1)
+                    assert rest[:4] == b"\0\0\0\0"       # not compressed, no language, no translated name
+                    out[key.decode("latin-1")] = rest[4:].decode("utf-8")
+                at += size + 12
+            return out
+        at = 8
+        while data[at]:
+            name, at = data[at:data.index(b"\0", at)].decode(), data.index(b"\0", at) + 1
+            kind, at = data[at:data.index(b"\0", at)].decode(), data.index(b"\0", at) + 1
+            size, at = int.from_bytes(data[at:at + 4], "little"), at + 4
+            assert len(name) <= 31
+            if kind == "string":
+                out[name] = data[at:at + size].decode("utf-8")
+            at += size
+        return out
+
+    def test_a_file_says_how_to_make_it_again(self):
+        got = self.answer("exports", large=not chrome.software())
+        for name in ("own-height.png", "own-height.exr", "own-normal.png", "own-normal.exr", "terrain-height.png", "terrain-height.exr", "terrain-normal.png", "terrain-normal.exr", "glass-albedo.png", "strata-albedo.exr"):
+            with self.subTest(file=name):
+                notes, png = self.notes(got["files"][name]), name.endswith("png")
+                made = json.loads(notes["StrataWeave" if png else "strataweave"])
+                source, built_in = (notes.get(k) for k in (("Selection Calculus", "Selection Calculus built in") if png else ("selSource", "selBuiltIn")))
+                if made["map"] == "albedo":
+                    self.assertEqual({k: made[k] for k in ("material", "biome") if k in made}, {"material": "glass"} if "glass" in name else {"biome": "desert"})
+                    continue
+                if name.startswith("own"):
+                    self.assertIn("∂h/∂u, naïve", source)
+                    self.assertEqual((made["seed"], made["frequency"], made["parameters"]), (1234, 2.5, {"k": 4.35}))
+                n, f = made["size"], python_fabric(source)
+                if made["surface"] not in f.expanded_fns:
+                    f = python_fabric(built_in)
+                x0, y0, w, h = made.get("domain") or (0, 0, 2 * math.pi * made["frequency"], 2 * math.pi * made["frequency"])
+                a, b = np.meshgrid(x0 + w * np.arange(n) / n, y0 + h * np.arange(n) / n, indexing="xy")
+                rest = [{**made["parameters"], **{k: made[k] for k in ("phase", "seed", "time")}}[p] for p in f.expanded_fns[made["surface"]][0][2:]]
+                z = f.call(made["surface"], a, b, *rest)
+                img = self.decode(got, name)
+                if made["map"] == "height":
+                    if png:
+                        lo, hi = map(float, notes["Height range"].split())
+                        self.assertLessEqual(np.abs(img[..., 0] - 255 * (z - lo) / (hi - lo)).max(), 0.6)
+                    else:
+                        np.testing.assert_allclose(img, z, rtol=0, atol=2e-4 * max(1.0, np.abs(z).max()))
+                    continue
+                # the slope of what was recorded, by central differences; the studio scales it by the frequency too
+                e = 1e-5 if name.startswith("own") else 1e-2
+                du, dv = ((f.call(made["surface"], a + i * e, b + j * e, *rest) - f.call(made["surface"], a - i * e, b - j * e, *rest)) / (2 * e) for i, j in ((1, 0), (0, 1)))
+                k = made["normalScale"] * made["frequency"]
+                want = np.stack([-du * k, dv * k, np.ones_like(du)], -1)
+                want /= np.linalg.norm(want, axis=-1, keepdims=True)
+                if png:
+                    self.assertLessEqual(np.abs(img[..., :3] - 255 * (0.5 + 0.5 * want)).max(), 0.7)
+                else:
+                    np.testing.assert_allclose(img, want, rtol=0, atol=1e-3)
+
     def test_the_export_button(self):
         got = self.answer("exports", large=not chrome.software())
         self.assertRegex(got["said"]["tiles"], r"^Saved albedo, height, normal at 256 px, [\d.]+ MB\.$")
         self.assertIn("seam", got["said"]["seam"])
+        for name in ("kink", "tone"):                          # only the slope, or only the tone, differs between opposite edges
+            self.assertIn("seam", got["said"][name], name)
+        self.assertIn("Terrain does not repeat", got["said"]["terrain"])
+        self.assertNotIn("seam", got["said"]["whole"])
         self.assertIn("Fix the source first", got["said"]["stale"])
         self.assertIn("not finite", got["said"]["infinite"])
         self.assertIn("at least one map", got["said"]["none"])
-        self.assertEqual(got["saved"], [f"{n}_{m}_256.png" for n in ("concrete_height", "silk_manifold") for m in ("albedo", "height", "normal")])
+        self.assertEqual(got["saved"], [f"{n}_{m}_256.png" for n in ("concrete_height", "silk_manifold", "terrain_seeded", "h", "h", "concrete_height") for m in ("albedo", "height", "normal")])
 
     def test_editing(self):
         got = self.answer("editing")

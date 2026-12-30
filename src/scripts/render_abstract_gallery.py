@@ -136,7 +136,7 @@ def render_plate3_six_strata_reliefs(w: int = 1600, h: int = 940) -> Image.Image
     tile_w = (w - 2 * pad_x - (cols - 1) * gap_x) // cols
     tile_h = (h - 2 * pad_y - (rows - 1) * gap_y - 36) // rows
 
-    lx, ly, lz = -0.50, -0.46, 0.73
+    lx, ly, lz = -0.50, 0.46, 0.73        # from the upper left: green is up in these maps
     hx, hy, hz = lx, ly, lz + 1.0
     hl = math.sqrt(hx * hx + hy * hy + hz * hz)
 

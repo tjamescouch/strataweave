@@ -8,7 +8,7 @@ export const BIOMES = {
   martian: { label: "Ochre Rift", zenith: [0.24, 0.12, 0.10], horizon: [0.84, 0.48, 0.30], sea: [0.18, 0.10, 0.08], low: [0.68, 0.34, 0.18], mid: [0.56, 0.24, 0.14], high: [0.40, 0.18, 0.12], peak: [0.88, 0.66, 0.52], cloud: 0.22, aurora: 0 },
 };
 
-// rough and metal run from the dark end of the tone to the light one; they belong to the studio, the rest to Python.
+// rough and metal run from the dark end of the tone to the light one; metal belongs to the studio, the rest to Python.
 export const SURFACES = {
   concrete: { label: "Board-formed cast concrete", dark: [0.46, 0.45, 0.43], light: [0.80, 0.79, 0.76], tile: 4, rust: null, rough: [0.92, 0.78], metal: [0, 0] },
   block: { label: "Concrete block", dark: [0.44, 0.44, 0.42], light: [0.78, 0.77, 0.74], tile: 3.2, rust: null, rough: [0.95, 0.85], metal: [0, 0] },

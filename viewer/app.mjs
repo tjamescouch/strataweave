@@ -326,26 +326,50 @@ async function makeMap(map, format, size) {
     for await (const { data } of strips(2, "height")) for (let i = 0; i < data.length; i += 4) { lo = Math.min(lo, data[i]); hi = Math.max(hi, data[i]); }
     base.set([lo, 1 / Math.max(hi - lo, 1e-6)], OFFSETS.range);
   }
-  const notes = { Software: "StrataWeave studio", Source: `${name}, seed ${S.seed}, phase ${base[OFFSETS.anim].toFixed(6)}` };
+  const notes = recipe(map, format, size, base);
   if (map === "albedo") {
     const src = strips(0, map);
     return format === "png" ? encodePNG(size, src, (d, i, o) => { o[0] = d[i]; o[1] = d[i + 1]; o[2] = d[i + 2]; }, notes)
-      : encodeEXR(size, src, ["B", "G", "R"], (d, i, o) => { o[0] = srgbToLinear(d[i + 2]); o[1] = srgbToLinear(d[i + 1]); o[2] = srgbToLinear(d[i]); });
+      : encodeEXR(size, src, ["B", "G", "R"], (d, i, o) => { o[0] = srgbToLinear(d[i + 2]); o[1] = srgbToLinear(d[i + 1]); o[2] = srgbToLinear(d[i]); }, notes);
   }
   const src = strips(1, map);
   if (map === "normal") return format === "png" ? encodePNG(size, src, (d, i, o) => { for (let c = 0; c < 3; c++) o[c] = 0.5 + 0.5 * d[i + c]; }, notes)
-    : encodeEXR(size, src, ["B", "G", "R"], (d, i, o) => { o[0] = d[i + 2]; o[1] = d[i + 1]; o[2] = d[i]; });
+    : encodeEXR(size, src, ["B", "G", "R"], (d, i, o) => { o[0] = d[i + 2]; o[1] = d[i + 1]; o[2] = d[i]; }, notes);
   const k = 1 / Math.max(hi - lo, 1e-6);
   return format === "png" ? encodePNG(size, src, (d, i, o) => { o[0] = o[1] = o[2] = (d[i + 3] - lo) * k; }, { ...notes, "Height range": `${lo} ${hi}` })
-    : encodeEXR(size, src, ["Y"], (d, i, o) => { o[0] = d[i + 3]; });
+    : encodeEXR(size, src, ["Y"], (d, i, o) => { o[0] = d[i + 3]; }, notes);
 }
 
-// How far the surface is from repeating every 2 pi, as a share of its range.
+/** What it takes to make a map again: the numbers as JSON, and the .sel source. */
+function recipe(map, format, size, u) {
+  const terrain = live.view === "terrain", { linked } = live, at = (k, n) => [...u.slice(OFFSETS[k], OFFSETS[k] + n)];
+  const colours = isBuilding() ? { material: S.material } : { biome: S.biome };
+  const made = {
+    surface: live.height, map, size, view: live.view, seed: S.seed, phase: phaseNow(), time: clock, frequency: terrain ? 1 : sliders.frequency.value,
+    normalScale: normalScale(), parameters: Object.fromEntries(linked.extras.map((n) => [n, extra(n)])), ...(terrain ? { domain: at("domain", 4) } : {}),
+    ...(map === "albedo" ? { ...colours, heightRange: [at("range", 1)[0], at("range", 1)[0] + 1 / at("range", 2)[1]] } : {}), ...(map === "normal" ? { green: "up (OpenGL)" } : {}),
+    coordinates: terrain ? "x = domain[0] + domain[2] * column / size, z = domain[1] + domain[3] * row / size" : "u = frequency * 2 pi * column / size, v = frequency * 2 pi * row / size",
+  };
+  const png = format === "png";
+  return {
+    [png ? "Software" : "software"]: "StrataWeave studio", [png ? "StrataWeave" : "strataweave"]: JSON.stringify(made), [png ? "Selection Calculus" : "selSource"]: live.fabric.source,
+    ...(linked.builtin.length ? { [png ? "Selection Calculus built in" : "selBuiltIn"]: stock.slice(linked.builtin) } : {}),
+  };
+}
+
+/** How far the maps are from repeating every 2 pi: the largest step between opposite edges, as a share of the range of what steps. */
 function seam() {
-  if (stats?.key !== statsKey()) measure();
-  const n = 64, t = Float64Array.from({ length: n }, (_, i) => i / n * TAU * sliders.frequency.value), end = TAU * sliders.frequency.value, env = environment(), at = (a, b) => live.linked.evaluate({ ...env, "@a": a, "@b": b }, n)[0];
-  const gap = (p, q) => Math.max(...p.map((x, i) => Math.abs(x - q[i])));
-  return Math.max(gap(at(0, t), at(end, t)), gap(at(t, 0), at(t, end))) / Math.max(stats ? stats.v[1] - stats.v[0] : 0, 1e-6);
+  const n = 64, end = TAU * sliders.frequency.value, along = Float64Array.from({ length: n }, (_, i) => i / n * end), env = environment();
+  const at = (a, b, k = n) => {
+    const [h, hu, hv, tone, rust] = live.linked.evaluateMaps({ ...env, "@a": a, "@b": b }, k), clip = (v, f) => Array.from(v, (x) => clamp(f(x), 0, 1));
+    return [h, hu, hv, ...(isBuilding() ? [clip(tone, (x) => x), clip(rust, (x) => (x - 0.25) * 1.8)] : [])].map((v) => Array.from(v));
+  };
+  const inside = at(Float64Array.from({ length: n * n }, (_, i) => along[i % n]), Float64Array.from({ length: n * n }, (_, i) => along[Math.floor(i / n)]), n * n);
+  const pairs = [[at(0, along), at(end, along)], [at(along, 0), at(along, end)]];
+  return Math.max(...inside.map((v, i) => {
+    const seen = v.filter(Number.isFinite), range = Math.max(...seen) - Math.min(...seen);
+    return Math.max(...pairs.flatMap(([p, q]) => p[i].map((x, j) => Math.abs(x - q[i][j])))) / Math.max(range, 1e-6);
+  }));
 }
 
 function download(blob, name) {
@@ -364,7 +388,7 @@ async function exportMaps() {
   $("export").disabled = true;
   S.animate = false;                      // every map from the same phase
   try {
-    const name = live.height, warning = live.view !== "terrain" && seam() > 1e-6 ? " This surface does not repeat every 2π, so the maps have a seam when tiled." : "";
+    const name = live.height, warning = live.view === "terrain" ? " Terrain does not repeat, so the maps have a seam when tiled." : seam() > 1e-6 ? " This surface does not repeat every 2π, so the maps have a seam when tiled." : "";
     let bytes = 0;
     for (const map of maps) {
       say(`Rendering ${map} at ${size} px`);

@@ -20,7 +20,7 @@ global stack, mathematical, map-layout, code-generation, and licensing rules for
 - texel `(column, row)` of an `n` px map samples `u = 2 * pi * column / n` and `v = 2 * pi * row / n`, so opposite edges meet without a repeated texel; row `0` is the top of the image
 - a surface of `u` and `v` turns its seed into the phase `(seed mod 997) * 0.173`, in Python and in the browser; terrain and sky use the seed itself
 - a tangent-space normal is `normalize(-dh/du * scale, -dh/dv * scale, 1)` in the directions of `u` and `v`, with scale `1/16` for building surfaces, `1` for biome weaves and terrain, `0.52` for silk, and `0.3` for caustics
-- normal maps follow the OpenGL (`+Y` up, `+Z` outward) convention: green is brighter where the surface faces the top of the image [not-implemented: green is brighter where it faces the bottom, the DirectX convention, because `v` grows downwards; the fix negates green and leaves the rows of every map as they are]
+- normal maps follow the OpenGL (`+Y` up, `+Z` outward) convention: green is brighter where the surface faces the top of the image
 
 ## multi-target lowering parity
 
