@@ -13,7 +13,7 @@ sys.path.insert(0, str(REPO_ROOT / "src"))
 from strataweave import BUILDING_SURFACES, synthesize_building_surface  # noqa: E402
 
 SIZE = 384
-LIGHT = np.array([-0.55, -0.45, 0.70]) / np.linalg.norm([-0.55, -0.45, 0.70])
+LIGHT = np.array([-0.55, 0.45, 0.70]) / np.linalg.norm([-0.55, 0.45, 0.70])      # from the upper left
 
 
 def main() -> None:

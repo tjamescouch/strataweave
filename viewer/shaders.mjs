@@ -41,6 +41,7 @@ fn sel_cos(x: f32) -> f32 { let n: f32 = round(x * 0.31830989 + 0.5); return sel
 
 const COMMON = `
 const PI: f32 = 3.14159265;
+const GREEN_UP: vec3f = vec3f(1.0, -1.0, 1.0);      // saved normal maps are OpenGL ones, and v runs down the image
 
 fn to_linear(c: vec3f) -> vec3f { return pow(max(c, vec3f(0.0)), vec3f(2.2)); }
 fn film_curve(c: vec3f) -> vec3f { return pow(clamp((c * (2.51 * c + 0.03)) / (c * (2.43 * c + 0.59) + 0.14), vec3f(0.0), vec3f(1.0)), vec3f(0.45454545)); }
@@ -173,7 +174,7 @@ fn bake(texel: vec2f) -> vec4f {
   let uv: vec2f = U.domain.xy + U.domain.zw * texel / U.bake.z;
   let s: SelSurface = sel_surface(uv.x * U.anim.w, uv.y * U.anim.w);
   if (U.bake.x < 0.5) { return vec4f(albedo_of(s), 1.0); }
-  if (U.bake.x < 1.5) { return vec4f(tangent_normal(s), s.h); }
+  if (U.bake.x < 1.5) { return vec4f(tangent_normal(s) * GREEN_UP, s.h); }
   return vec4f(s.h, s.hu * U.anim.w, s.hv * U.anim.w, s.lap * U.anim.w * U.anim.w);
 }
 `;
@@ -301,7 +302,7 @@ fn bake(texel: vec2f) -> vec4f {
   let q: vec2f = U.domain.xy + U.domain.zw * texel / U.bake.z;
   let s: SelSurface = sel_surface(q.x, q.y);
   if (U.bake.x < 0.5) { return vec4f(land_albedo(s, 0.6 * sel_weave(q.y * 0.029, q.x * 0.029).h), 1.0); }
-  if (U.bake.x < 1.5) { return vec4f(normalize(vec3f(-s.hu * U.shape.z, -s.hv * U.shape.z, 1.0)), s.h); }
+  if (U.bake.x < 1.5) { return vec4f(normalize(vec3f(-s.hu * U.shape.z, -s.hv * U.shape.z, 1.0)) * GREEN_UP, s.h); }
   return vec4f(s.h, s.hu, s.hv, s.lap);
 }
 `;

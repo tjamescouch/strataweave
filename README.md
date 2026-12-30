@@ -54,8 +54,9 @@ Then open <http://127.0.0.1:8000/viewer/>. Opening the file directly does not wo
 - **Views.** Silk with a thin film, architectural weaves, caustics, and terrain under the sky, clouds and aurora. Sheets can be bent into
   a column or a torus.
 - **Export.** Albedo, height and normal maps from 256 to 4096 px, as 8-bit PNG or 32-bit float EXR. In EXR the albedo is linear and
-  the height is the raw value; in PNG the height is stretched to 0..255 and its range is written in the file. Row 0 is `v = 0`,
-  and green is the slope towards larger `v`, which is down the image (the DirectX convention).
+  the height is the raw value; in PNG the height is stretched to 0..255. Row 0 is `v = 0`. Normal maps follow the OpenGL
+  convention: green is brighter where the surface faces the top of the image. For an engine that wants DirectX normals, invert green.
+  Every file carries the `.sel` source and the numbers it was made with, as `iTXt` text in a PNG and string attributes in an EXR.
 
 WebGPU is used when the browser has it and WebGL2 otherwise, with the same formulas. The shaders carry their own sine and cosine:
 WebGPU promises only 2^-11 for the built-in ones, and the sharp seams of the building surfaces magnify that.

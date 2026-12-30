@@ -15,7 +15,7 @@ export function heightChoices(fabric, view) {
 }
 
 export function link(fabric, stock, view, height) {
-  const extras = [], warnings = [], error = (msg, f) => new SelError(msg, f?.line ?? 1, 1);
+  const extras = [], warnings = [], borrowed = [], error = (msg, f) => new SelError(msg, f?.line ?? 1, 1);
   const read = (v) => {
     if (v in UNIFORM) return UNIFORM[v];
     let i = extras.indexOf(v);
@@ -33,7 +33,9 @@ export function link(fabric, stock, view, height) {
   };
   const from = (name, fits, takes) => {
     const own = fabric.fns.get(name);
-    if (!own || fits(own.params.length)) return own ? fabric : stock;
+    if (own && fits(own.params.length)) return fabric;
+    borrowed.push(name);
+    if (!own) return stock;
     warnings.push(error(`this view calls ${name} with ${takes}, so it uses the built-in one`, own));
     return stock;
   };
@@ -57,9 +59,10 @@ export function link(fabric, stock, view, height) {
   const find = (...names) => names.find((n) => own.fns.get(n)?.params.length >= 2);
   const surface = view !== "terrain", rustFn = surface && find(`${base}_rust`), mottle = rustFn && find("concrete_mottle"), toneFn = surface && find(`${base}_tone`, "tone");
   const tone = rustFn ? (mottle ? g.plus(g.num(0.5), g.times(g.num(0.5), bind(own, mottle))) : g.num(0.5)) : toneFn ? bind(own, toneFn) : zero;
+  const rust = rustFn ? bind(own, rustFn) : zero;
   const parts = [
     `const HAS_TONE: f32 = ${rustFn || toneFn ? "1.0" : "0.0"};`,
-    bundle(g, "sel_surface", "SelSurface", { h, hu, hv, lap, tone, rust: rustFn ? bind(own, rustFn) : zero }),
+    bundle(g, "sel_surface", "SelSurface", { h, hu, hv, lap, tone, rust }),
   ];
   for (const [n, arity] of Object.entries(SKY)) {
     const src = from(n, (k) => k === arity, `${arity} arguments`), fn = src.fns.get(n);
@@ -77,5 +80,9 @@ export function link(fabric, stock, view, height) {
     operations: g.order([h, hu, hv, lap, tone]).length,
     /** Height, its two slopes and its laplacian in float64 over n points. env: "@a", "@b", "@phase", "@seed", "@time" and the extras by name. */
     evaluate: (env, n) => g.evaluate([h, hu, hv, lap], env, n),
+    /** The same for what the maps show: height, slopes, tone and rust. */
+    evaluateMaps: (env, n) => g.evaluate([h, hu, hv, tone, rust], env, n),
+    /** What the maps take from the built-in file. */
+    builtin: [...(own === stock ? [name] : []), ...borrowed.filter((n) => n === "strata_channel" || n === "fbm_weave"), ...(view === "terrain" && sea === undefined ? ["sea_level"] : [])],
   };
 }

@@ -13,13 +13,15 @@ function chunk(type, data) {
   return out;
 }
 
-/** texel(data, i, out) puts the texel at data[i..i+3] into out[0..3] as 0..1. notes: text stored in the file. */
+const utf8 = (s) => new TextEncoder().encode(s);
+
+/** texel(data, i, out) puts the texel at data[i..i+3] into out[0..3] as 0..1. notes: text stored in the file, as iTXt. */
 export async function encodePNG(size, strips, texel, notes = {}) {
-  const latin = (s) => Uint8Array.from(s, (c) => c.charCodeAt(0)), head = new Uint8Array(13), view = new DataView(head.buffer);
+  const head = new Uint8Array(13), view = new DataView(head.buffer);
   view.setUint32(0, size);
   view.setUint32(4, size);
   head.set([8, 6, 0, 0, 0], 8);
-  const parts = [Uint8Array.of(137, 80, 78, 71, 13, 10, 26, 10), chunk("IHDR", head), ...Object.entries(notes).map(([k, v]) => chunk("tEXt", latin(`${k}\0${v}`)))];
+  const parts = [Uint8Array.of(137, 80, 78, 71, 13, 10, 26, 10), chunk("IHDR", head), ...Object.entries(notes).map(([k, v]) => chunk("iTXt", utf8(`${k}\0\0\0\0\0${v}`)))];
   const zip = new CompressionStream("deflate"), writer = zip.writable.getWriter(), width = size * 4;
   const packed = (async () => { for (const r = zip.readable.getReader(); ;) { const { done, value } = await r.read(); if (done) return; parts.push(chunk("IDAT", value)); } })();
   packed.catch(() => {});
@@ -45,8 +47,9 @@ export async function encodePNG(size, strips, texel, notes = {}) {
   return new Blob(parts, { type: "image/png" });
 }
 
-/** channels: names in alphabetical order, as the format wants; texel(data, i, out) puts their values into out in that order. */
-export async function encodeEXR(size, strips, channels, texel) {
+/** channels: names in alphabetical order, as the format wants; texel(data, i, out) puts their values into out in that order.
+    notes: text stored in the file as string attributes, whose names may have 31 characters. */
+export async function encodeEXR(size, strips, channels, texel, notes = {}) {
   const bytes = [], u32 = (v) => bytes.push(v & 255, (v >> 8) & 255, (v >> 16) & 255, (v >>> 24) & 255), str = (s) => { for (const c of s) bytes.push(c.charCodeAt(0)); bytes.push(0); };
   const f32 = (v) => u32(new Uint32Array(Float32Array.of(v).buffer)[0]);
   const attr = (name, type, length, body) => { str(name); str(type); u32(length); body(); };
@@ -61,6 +64,7 @@ export async function encodeEXR(size, strips, channels, texel) {
   attr("pixelAspectRatio", "float", 4, () => f32(1));
   attr("screenWindowCenter", "v2f", 8, () => { f32(0); f32(0); });
   attr("screenWindowWidth", "float", 4, () => f32(1));
+  for (const [k, v] of Object.entries(notes)) { const text = utf8(v); attr(k, "string", text.length, () => { for (const b of text) bytes.push(b); }); }
   bytes.push(0);
   const line = size * 4 * channels.length, first = bytes.length + size * 8, table = new DataView(new ArrayBuffer(size * 8));
   for (let y = 0; y < size; y++) table.setBigUint64(y * 8, BigInt(first + y * (line + 8)), true);
