@@ -129,7 +129,9 @@ const MODES = {
       await new Promise((r) => { f.onload = r; win.location.reload(); });
       const $ = (id) => f.contentDocument.getElementById(id);
       f.contentWindow.console.error = (...a) => errors.push(a.map(String).join(" "));
-      await until("the page after a reload", () => f.contentWindow.studio?.live && /Compiled|error/.test($("status").textContent));
+      await until("the page after a reload", () => f.contentWindow.studio?.live);
+      f.contentWindow.studio.state.animate = false;      // as in open(): without a GPU, everything else would wait behind the frames
+      await until("the source to be compiled", () => /Compiled|error/.test($("status").textContent));
       await sleep(300);
       await f.contentWindow.studio.idle();
       st = { f, win: f.contentWindow, $, s: f.contentWindow.studio };
