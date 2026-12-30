@@ -5,7 +5,7 @@ zero-backend static browser workbench (`viewer/index.html`) for live `.sel` diff
 ## state
 
 - active `.sel` buffer for each of `12` presets spanning weaves, architectural materials, silk manifolds, spectral caustics, terrain with atmospheric skybox, and the reader's own surface, with line-and-column diagnostics
-- the reader's edits, kept when the preset changes and when the page is reloaded [partial: lost on reload; nothing is stored]
+- the reader's edits, kept when the preset changes and when the page is reloaded
 - last source that compiled and the gpu pipeline drawn from it
 - camera orbit and zoom, light azimuth and elevation, normal scale, tiling factor, and measured resolution, fps, and ms
 - ARIA-labeled controls for biome palette, architectural surface, seed, extra `.sel` parameters, chosen maps (`albedo`, `height`, `normal`), format (`PNG` or `OpenEXR`), and size (`256`, `512`, `1024`, `2048`, or `4096` px)
@@ -15,7 +15,7 @@ zero-backend static browser workbench (`viewer/index.html`) for live `.sel` diff
 - edit `.sel` source beside its picture, with instant preset switching and the sliders and gradient warnings of [symbolic-compiler](symbolic-compiler.md)
 - compile a heightfield and its exact normals in the browser and swap the picture without moving the camera
 - draw every view at `60` fps or better at `1714 x 1056` [partial: measured only on an Apple M3 Ultra, where a `1920 x 1080` frame takes at most `6` ms on either backend]
-- draw to a `0.75x` pixel budget when the picture stays under `48` fps for `1.25` s and a frame takes over `12` ms to draw [partial: the page takes `75%` of each side, about `56%` of the pixels, and if still slow `50%` of each side, `25%` of the pixels]
+- draw to a `0.75x` pixel budget when the picture stays under `48` fps for `1.25` s and a frame takes over `12` ms to draw
 - run in every browser that has WebGPU or WebGL2 [partial: only Chrome has been tried]
 - export albedo, height, and normal maps in strips of at most `256` rows, so a `4096` px map is never held whole as floats
 - export a silk or caustic map that tiles [partial: these surfaces are not `2 * pi`-periodic in the `.sel`; the page says there is a seam]

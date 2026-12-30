@@ -1,6 +1,7 @@
 // Joins a compiled buffer to a view: picks the height function, differentiates it, and writes the sel_* source the shaders call.
 // What the buffer does not define (sky, strata, water, ground detail) comes from the stock world_fabric.sel.
 import { emitBody, emitFunction, SelError } from "./compiler.mjs";
+import { extraRange } from "./presets.mjs";
 import { assemble, extraSlot, MAX_EXTRAS, TRIG, toGLSL } from "./shaders.mjs";
 
 const UNIFORM = { "@phase": "U.anim.x", "@seed": "U.anim.y", "@time": "U.anim.z", "@a": "p_a", "@b": "p_b" };
@@ -12,6 +13,22 @@ export function heightChoices(fabric, view) {
   const all = [...fabric.fns].filter(([, f]) => f.params.length >= 2), pair = view === "terrain" ? "x,z" : "u,v";
   const score = ([n, f]) => (f.params.slice(0, 2).join() === pair ? 4 : 0) + (/(^h$|height|manifold|psi|weave$|terrain_seeded)/.test(n) ? 2 : 0) - (/_(du|dv|dx|dz)$|curl|laplacian/.test(n) ? 3 : 0);
   return all.map((e, i) => [score(e), i, e[0]]).sort((a, b) => b[0] - a[0] || b[1] - a[1]).filter(([s]) => view !== "terrain" || s >= 4).map(([, , n]) => n);
+}
+
+/** Whether two expressions have the same values, within 1e-6 of the largest, at points spread over the parameters' ranges. */
+function agree(graph, a, b, view) {
+  if (a === b) return true;
+  const n = 1000, env = {};
+  let state = 1;
+  const random = () => { state = Math.imul(state ^ (state >>> 15), 0x2c1b3c6d) + 0x9e3779b9 | 0; return ((state ^ (state >>> 13)) >>> 0) / 4294967296; };
+  for (const v of graph.variables([a, b])) {
+    const [lo, hi] = v === "@a" || v === "@b" ? (view === "terrain" ? [-TERRAIN_SPAN / 2, TERRAIN_SPAN / 2] : [0, 2 * Math.PI]) : { "@phase": [0, 40], "@seed": [0, 99], "@time": [0, 60] }[v] ?? extraRange(v).slice(1, 3);
+    env[v] = Float64Array.from({ length: n }, () => lo + (hi - lo) * random());
+  }
+  const [x, y] = graph.evaluate([a, b], env, n);
+  let gap = 0, largest = 0;
+  for (let i = 0; i < n; i++) if (Number.isFinite(x[i]) && Number.isFinite(y[i])) { gap = Math.max(gap, Math.abs(x[i] - y[i])); largest = Math.max(largest, Math.abs(x[i]), Math.abs(y[i])); }
+  return gap <= 1e-6 * largest;
 }
 
 export function link(fabric, stock, view, height) {
@@ -47,11 +64,11 @@ export function link(fabric, stock, view, height) {
   const hu = g.diff(h, "@a"), hv = g.diff(h, "@b"), zero = g.num(0);
   const lap = view === "caustics" ? g.plus(g.diff(hu, "@a"), g.diff(hv, "@b")) : zero;
 
-  // a declared gradient that is not the gradient would otherwise be ignored in silence
+  // A declared gradient that is not the gradient would otherwise be ignored in silence. It may be written another way, so the values decide.
   const base = name.replace(/_(height|manifold|seeded|weave|psi)$/, "");
   for (const [suffix, d] of [["du", hu], ["dv", hv], ["dx", hu], ["dz", hv]]) for (const stem of new Set([base, name])) {
     const own2 = own.fns.get(`${stem}_${suffix}`);
-    if (own2?.params.join() === f.params.join() && bind(own, `${stem}_${suffix}`) !== d) warnings.push(error(`${stem}_${suffix} is not the derivative of ${name}; the normals use the derivative`, own2));
+    if (own2?.params.length >= 2 && !agree(g, d, bind(own, `${stem}_${suffix}`), view)) warnings.push(error(`${stem}_${suffix} is not the derivative of ${name}; the normals use the derivative`, own2));
   }
 
   const find = (...names) => names.find((n) => own.fns.get(n)?.params.length >= 2);
@@ -72,7 +89,7 @@ export function link(fabric, stock, view, height) {
   }
   const sel = TRIG + parts.join("\n\n").replace(/\b(sin|cos)\(/g, "sel_$1("), sea = fabric.consts.get("sea_level");
   return {
-    view, height: name, stock: own === stock && own !== fabric, extras, warnings, sel, selGLSL: toGLSL(sel), ...assemble(view, sel),
+    view, height: name, stock: own === stock && own !== fabric, extras, warnings, sel, selGLSL: toGLSL(sel), ...assemble(view, sel, extras.length),
     seaLevel: sea !== undefined ? fabric.graph.value(sea) : stock.graph.value(stock.consts.get("sea_level")),
     operations: g.order([h, hu, hv, lap, tone]).length,
     /** Height, its two slopes and its laplacian in float64 over n points. env: "@a", "@b", "@phase", "@seed", "@time" and the extras by name. */

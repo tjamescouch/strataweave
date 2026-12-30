@@ -112,6 +112,58 @@ const MODES = {
     return { rate, moved: st.s.cam.orbit !== orbit, width, then: st.s.canvas.width };
   },
 
+  /** What is typed is still there after a reload, whether or not it compiles, and goes when the preset is restored. */
+  async reload() {
+    const type = ({ $, win }, text) => { $("source").value = text; $("source").dispatchEvent(new win.Event("input", { bubbles: true })); }, out = {};
+    let st = await open("preset=own", 700, 520);
+    const own = st.$("source").value, half = own.replace("0.34 *", "0.34 * (");
+    type(st, own.replace("0.34 *", "0.5 *"));
+    await st.s.idle();
+    change(st, st.$("preset"), "plate"); await st.s.idle();
+    const plate = st.$("source").value;
+    type(st, `-- mine\n${plate}`);
+    await st.s.idle();
+    out.address = st.win.location.search;
+    const again = async () => {
+      const { win, f } = st;
+      await new Promise((r) => { f.onload = r; win.location.reload(); });
+      const $ = (id) => f.contentDocument.getElementById(id);
+      f.contentWindow.console.error = (...a) => errors.push(a.map(String).join(" "));
+      await until("the page after a reload", () => f.contentWindow.studio?.live && /Compiled|error/.test($("status").textContent));
+      await sleep(300);
+      await f.contentWindow.studio.idle();
+      st = { f, win: f.contentWindow, $, s: f.contentWindow.studio };
+    };
+    await again();
+    out.back = { preset: st.$("preset").value, kept: st.$("source").value === `-- mine\n${plate}`, status: st.$("status").textContent, address: st.win.location.search };
+    change(st, st.$("preset"), "own"); await st.s.idle();
+    out.other = st.$("source").value.includes("0.5 * ripple");
+    type(st, half);
+    await st.s.idle();
+    await again();
+    out.broken = { kept: st.$("source").value === half, stale: !st.$("stale").hidden, status: st.$("status").textContent, height: st.s.live.height, deviation: (await look(st)).deviation };
+    st.$("reset").click(); await st.s.idle();
+    await again();
+    const mine = () => Object.keys(st.win.localStorage).filter((k) => k.startsWith("strataweave:source:") && !k.endsWith(":plate"));
+    out.restored = [st.$("source").value === own, st.$("stale").hidden, mine()];
+    // more sliders than fit in three vec4s, the last of them still wired up
+    const names = Array.from({ length: 30 }, (_, i) => `k${i}`);
+    type(st, `h(u, v, ${names.join(", ")}) = 0.02 * (${names.map((n, i) => `${n} * sin(${i + 1}.0 * u)`).join(" + ")})`);
+    await st.s.idle();
+    const last = st.$("s-x-k29"), before = (await look(st)).pixels;
+    change(st, last, "8", "input");
+    out.many = { count: st.f.contentDocument.querySelectorAll("#extras input[type=range]").length, error: st.$("status").classList.contains("error"), moved: (await look(st)).pixels.some((v, i) => Math.abs(v - before[i]) > 8) };
+    // a browser that refuses storage still edits
+    Object.defineProperty(st.win, "localStorage", { get() { throw new Error("not allowed"); } });
+    type(st, own.replace("0.34 *", "0.6 *"));
+    await st.s.idle();
+    change(st, st.$("preset"), "silk"); await st.s.idle();
+    change(st, st.$("preset"), "own"); await st.s.idle();
+    out.refused = [st.$("source").value.includes("0.6 * ripple"), /^Compiled/.test(st.$("status").textContent)];
+    localStorage.clear();
+    return out;
+  },
+
   /** Every preset compiles, draws something, and gives its numbers. */
   async views() {
     const st = await open("preset=silk", 700, 520), out = { backend: st.s.backend.name, gpu: st.$("backend").title, views: {}, raw: [] };

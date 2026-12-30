@@ -175,6 +175,23 @@ s_dv(u, v) = '[v] s(u, v)"""
         self.assertEqual([w["line"] for w in got["warnings"]], [2])
         self.assertEqual(got["extras"], ["k"])
 
+    def test_a_gradient_written_another_way_is_not_called_false(self):
+        h = "h(u, v, k) = (u + v)^2 + k * sin(u) / (2.0 + cos(v))\n"
+        right = "h_du(u, v, k) = 2.0 * u + 2.0 * v + k * cos(u) / (2.0 + cos(v))\nh_dv(k, u, v) = 0.0 * k\n"
+        cases = {
+            h + right.split("\n")[0]: [], h + "h_du(u, v, k) = 2.0 * u + 2.0 * v + k * cos(u) / (2.0 + cos(v)) + 0.0001": [2], h + "h_du(u, v) = 2.0 * (u + v)": [2], "h(u, v, phase) = u * v\nh_du(u, v) = v": [],
+            "h(u, v) = exp(u) * exp(v)\nh_dv(u, v) = exp(u + v)": [], "h(u, v) = sqrt(u - 3.0) * v\nh_du(u, v) = v / (2.0 * sqrt(u - 3.0))\nh_dv(u, v) = sqrt(u - 3.0) * 1.01": [3],
+            "h(u, v, a, b) = a * u + b * v\nh_du(u, v, b, a) = a + 0.0 * b\nh_dv(u, v, b, a) = a": [3], "h(u, v) = 2.0\nh_du(u, v) = 0.001 * u": [2],
+        }
+        for source, lines in cases.items():
+            with self.subTest(source=source):
+                self.assertEqual([w["line"] for w in node(kind="link", source=source, stock=WORLD, view="weave", height="h")["warnings"]], lines)
+
+    def test_every_parameter_becomes_a_slider(self):
+        names = [f"k{i}" for i in range(200)]
+        source = f"h(u, v, {', '.join(names)}) = sin(u) * ({' + '.join(f'{n} * cos({i}.0 * v)' for i, n in enumerate(names))})"
+        self.assertEqual(node(kind="link", source=source, stock=WORLD, view="weave", height="h")["extras"], names)
+
     def test_palettes_and_presets(self):
         got = node(kind="data", source=WORLD)
         text = json.dumps(got["biomes"])
@@ -337,7 +354,24 @@ class Browser:
         got = self.answer("slow")
         self.assertRegex(got["rate"], r", \d\.\d fps, ")
         self.assertTrue(got["moved"])
-        self.assertAlmostEqual(got["then"] / got["width"], 0.75, delta=0.01)
+        self.assertAlmostEqual((got["then"] / got["width"]) ** 2, 0.75, delta=0.02)          # three quarters of the pixels
+
+    def test_edits_outlive_a_reload(self):
+        got = self.answer("reload")
+        self.assertEqual(got["address"], f"?backend={self.backend}&preset=plate")
+        self.assertEqual(got["back"], {"preset": "plate", "kept": True, "status": got["back"]["status"], "address": got["address"]})
+        self.assertRegex(got["back"]["status"], "^Compiled ")
+        self.assertTrue(got["other"])
+        self.assertEqual((got["broken"]["kept"], got["broken"]["stale"], got["broken"]["height"]), (True, True, "h"))
+        self.assertRegex(got["broken"]["status"], r"error")
+        self.assertGreater(got["broken"]["deviation"], 1)
+        self.assertEqual(got["restored"], [True, True, []])
+        self.assertEqual(got["refused"], [True, True])
+
+    def test_many_sliders_draw(self):
+        got = self.answer("reload")
+        self.assertEqual((got["many"]["count"], got["many"]["error"]), (30, False))
+        self.assertTrue(got["many"]["moved"])
 
     def test_keyboard_names_and_layout(self):
         got = self.answer("editing")

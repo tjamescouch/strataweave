@@ -37,7 +37,7 @@ const SLIDERS = {
   distance: ["Distance", 0, 100, 1, 50, (v) => `${Math.round(v)} percent`],
 };
 const sliders = {};
-let backend, canvas = $("canvas"), stock, live = null, buffers = new Map(), dirty = true, clock = 0, renderScale = 1, exporting = false;
+let backend, canvas = $("canvas"), stock, live = null, buffers = new Map(), dirty = true, clock = 0, pixels = 1, exporting = false;
 let homeNext = false;      // the camera moves to its new place when the new view is drawn, not while the old one still is
 
 function slider(host, key, [label, min, max, step, value, say], onInput) {
@@ -133,7 +133,7 @@ function uniforms() {
   put("metal", m.metal, isBuilding() ? 1 : 0);
   put("grid", backend.grid, 2 / canvas.width, 2 / canvas.height);
   put("domain", terrain ? [-TERRAIN_SPAN / 2, -TERRAIN_SPAN / 2, TERRAIN_SPAN, TERRAIN_SPAN] : [0, 0, TAU, TAU]);
-  live.linked.extras.forEach((n, i) => { u[OFFSETS.extra0 + i] = extra(n); });
+  live.linked.extras.forEach((n, i) => { u[OFFSETS.extras + i] = extra(n); });
   return u;
 }
 
@@ -234,6 +234,15 @@ const code = () => live.fabric.emitTargets()[$("target").value];
 function showCode() { if ($("generated").open && live) $("code").textContent = code(); }
 
 // ---- presets
+// The reader's edits stay in this browser, one entry to a preset. A browser that stores nothing still keeps them until the page closes.
+const place = (key) => `strataweave:source:${key}`;
+function saved(key) { try { return localStorage.getItem(place(key)); } catch { return null; } }
+function save() {
+  try {
+    if (editor.text === presetText(S.preset, stock)) localStorage.removeItem(place(S.preset)); else localStorage.setItem(place(S.preset), editor.text);
+  } catch { /* full, or not allowed */ }
+}
+const sourceOf = (key) => buffers.get(key) ?? saved(key) ?? presetText(key, stock);
 function setView(view) {
   const changed = S.view !== view;
   S.view = view;
@@ -249,7 +258,9 @@ function openPreset(key) {
   const { light = p.view === "weave" ? [310, 48] : [215, 48], camera, ...rest } = p.set;
   Object.assign(S, rest);
   [sliders.azimuth.value, sliders.elevation.value] = light;
-  editor.text = buffers.get(key) ?? presetText(key, stock);
+  editor.text = sourceOf(key);
+  query.set("preset", key);
+  history.replaceState(null, "", `?${query}${location.hash}`);      // so that a reload comes back here
   S.view = p.view;
   homeNext = true;
   showControls();
@@ -260,7 +271,7 @@ function openPreset(key) {
 let last = null, frames = [], slowFor = 0, timing = false;
 document.addEventListener("visibilitychange", () => { last = null; frames = []; });      // a hidden page is given no frames: that gap is not slowness
 function resize() {
-  const dpr = 2 * renderScale,       // two pixels to a CSS pixel even where the screen has one: the finest relief needs the averaging
+  const dpr = 2 * Math.sqrt(pixels),       // two pixels to a CSS pixel even where the screen has one: the finest relief needs the averaging
      w = Math.max(1, Math.round(canvas.clientWidth * dpr)), h = Math.max(1, Math.round(canvas.clientHeight * dpr));
   if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; dirty = true; }
 }
@@ -286,7 +297,7 @@ function frame(now) {
   if (frames.length < 10 && total < 1000) return;
   if (frames.length % 10 === 0 || now % 250 < dt) $("rate").textContent = `${canvas.width} × ${canvas.height}, ${mean > 100 ? (1000 / mean).toFixed(1) : Math.round(1000 / mean)} fps, ${mean.toFixed(1)} ms`;
   slowFor = mean > 21 && !exporting ? slowFor + dt : 0;
-  if (slowFor > 1250 && renderScale > 0.5 && !timing) { slowFor = 0; lighten(); }
+  if (slowFor > 1250 && pixels > 0.25 && !timing) { slowFor = 0; lighten(); }
 }
 /** Short of 48 fps for a second: draw fewer pixels, but only if drawing is what takes the time and not a browser that shows fewer frames. */
 async function lighten() {
@@ -297,7 +308,7 @@ async function lighten() {
     const start = performance.now();
     for (let i = 0; i < 3; i++) on.draw(live.program, uniforms());
     await on.finish();
-    if (on === backend && (performance.now() - start) / 3 > 12) { renderScale -= 0.25; frames = []; }
+    if (on === backend && (performance.now() - start) / 3 > 12) { pixels = Math.max(0.25, 0.75 * pixels); frames = []; }
   } catch { /* a lost device is handled by recover() */ } finally { timing = false; last = null; }      // nor is the time this took
 }
 
@@ -446,7 +457,7 @@ function watchSplit() {
 }
 
 // ---- start
-const editor = new Editor({ area: $("source"), back: $("back"), gutter: document.querySelector(".gutter"), list: $("diagnostics") }, () => schedule());
+const editor = new Editor({ area: $("source"), back: $("back"), gutter: document.querySelector(".gutter"), list: $("diagnostics") }, () => { if (stock) save(); schedule(); });
 for (const host of document.querySelectorAll("[data-slider]")) {
   const k = host.dataset.slider;
   sliders[k] = slider(host, k, SLIDERS[k], (v) => {
@@ -464,7 +475,7 @@ for (const group of new Set(Object.values(PRESETS).map((p) => p.group))) {
 $("biome").append(...Object.entries(BIOMES).map(([k, b]) => new Option(b.label, k)));
 $("material").append(new Option("None: use the biome palette", "biome"), ...Object.entries(SURFACES).map(([k, s]) => new Option(`${s.label}, ${s.tile} m tile`, k)));
 $("preset").addEventListener("change", (e) => openPreset(e.target.value));
-$("reset").addEventListener("click", () => { buffers.delete(S.preset); editor.text = presetText(S.preset, stock); buffers.set(S.preset, editor.text); S.height = PRESETS[S.preset].height; schedule(0); });
+$("reset").addEventListener("click", () => { buffers.delete(S.preset); editor.text = presetText(S.preset, stock); buffers.set(S.preset, editor.text); save(); S.height = PRESETS[S.preset].height; schedule(0); });
 $("view").addEventListener("change", (e) => { setView(e.target.value); schedule(0); });
 $("height").addEventListener("change", (e) => { S.height = e.target.value; schedule(0); });
 for (const k of ["biome", "material"]) $(k).addEventListener("change", (e) => { S[k] = e.target.value; dirty = true; });
@@ -493,8 +504,17 @@ try {
   await start(query.get("backend"));
   const first = Object.hasOwn(PRESETS, query.get("preset") ?? "") ? query.get("preset") : "silk";
   S.preset = first;
-  editor.text = presetText(first, stock);
+  editor.text = sourceOf(first);
   openPreset(first);
+  await window.studio.idle();
+  if (!live && editor.text !== presetText(first, stock)) {      // an edit left half finished: show the preset behind it
+    const mine = editor.text;
+    editor.text = presetText(first, stock);
+    schedule(0);
+    await window.studio.idle();
+    editor.text = mine;
+    schedule(0);
+  }
   requestAnimationFrame(frame);
 } catch (e) {
   console.error(e);

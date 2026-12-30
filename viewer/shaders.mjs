@@ -20,13 +20,14 @@ export const UNIFORMS = [
   ["grid", "vec4f"],        // cells along an edge, size of a pixel in the -1..1 of the view
   ["bake", "vec4f"],        // map, first row, size
   ["domain", "vec4f"],      // origin and span of the exported square
-  ["extra0", "vec4f"], ["extra1", "vec4f"], ["extra2", "vec4f"],    // the other parameters of the .sel functions
 ];
-export const MAX_EXTRAS = 12;
+// The other parameters of the .sel functions come after these, four to a vec4f; a shader declares the ones its surface has.
+export const MAX_EXTRAS = 1024;
 export const extraSlot = (i) => `U.extra${i >> 2}.${"xyzw"[i & 3]}`;
 const SIZE = { mat4x4f: 16, vec4f: 4 };
 export const OFFSETS = {};
-export const UNIFORM_FLOATS = UNIFORMS.reduce((at, [n, t]) => { OFFSETS[n] = at; return at + SIZE[t]; }, 0);
+export const UNIFORM_FLOATS = UNIFORMS.reduce((at, [n, t]) => { OFFSETS[n] = at; return at + SIZE[t]; }, 0) + MAX_EXTRAS;
+OFFSETS.extras = UNIFORM_FLOATS - MAX_EXTRAS;
 
 // GPUs may compute sin and cos to no better than 2^-11, and with no promise at all beyond pi. A sharp seam, exp(1100 * (cos(a) - 1)), magnifies
 // that a thousandfold, so the .sel functions use these: take out the nearest multiple of pi in two steps, then a polynomial, good to about 1e-7.
@@ -323,9 +324,10 @@ export function toGLSL(src) {
 
 const FULLSCREEN = "vec2f(f32((i << 1u) & 2u), f32(i & 2u)) * 2.0 - 1.0";
 
-/** The complete WGSL module and GLSL programs for a view, given the sel_* source written in the same WGSL subset. */
-export function assemble(view, sel) {
-  const body = COMMON.replace("fn sky(", sel + "\nfn sky(") + VIEWS[view], fields = (map) => UNIFORMS.map(([n, t]) => map(n, t)).join(" ");
+/** The complete WGSL module and GLSL programs for a view, given the sel_* source written in the same WGSL subset and how many extra parameters it reads. */
+export function assemble(view, sel, extras) {
+  const uniforms = [...UNIFORMS, ...Array.from({ length: Math.ceil(extras / 4) }, (_, i) => [`extra${i}`, "vec4f"])];
+  const body = COMMON.replace("fn sky(", sel + "\nfn sky(") + VIEWS[view], fields = (map) => uniforms.map(([n, t]) => map(n, t)).join(" ");
   const wgsl = `struct Uniforms { ${fields((n, t) => `${n}: ${t},`)} };
 @group(0) @binding(0) var<uniform> U: Uniforms;
 ${body}

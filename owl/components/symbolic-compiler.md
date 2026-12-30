@@ -17,8 +17,8 @@ symbolic partial differentiator and multi-target scalar code generator for parse
 - emit `sel_<name>` source for C++/Metal, WebGL2, WebGPU, and JavaScript, and evaluate in NumPy; the browser compiler emits WebGL2, WebGPU, and JavaScript
 - compile and evaluate the emitted C++/Metal source in the tests [not-implemented: no test runs a C++ or Metal compiler]
 - differentiate a power whose exponent varies, and integral or argmin binders [not-implemented: refused by name; the supported operations are in [constraints](../constraints.md#pure-selection-calculus-authoring)]
-- turn every scalar parameter that is not a coordinate, `phase`, `seed`, or `time` into a slider [partial: up to `12`; the page refuses a surface with more]
-- warn when a declared `<height>_du`, `_dv`, `_dx`, or `_dz` is not the derivative of its height [partial: the check compares simplified expressions, so a correct gradient written another way, `2*u + 2*v` for `(u + v)^2`, is also called wrong]
+- turn every scalar parameter that is not a coordinate, `phase`, `seed`, or `time` into a slider [partial: up to `1024`; the page refuses a surface with more]
+- warn when a declared `<height>_du`, `_dv`, `_dx`, or `_dz` is not the derivative of its height [partial: the two are compared at `1000` points, to `1e-6` of the largest value, so an error confined to a very small region can be missed]
 - optimize material parameters (`@`) via reverse-mode differentiation through the symbolic surface and PBR normal pipeline to fit a target height or normal photograph [not-implemented: inverse material parameter fitting (@) matching a reference normal/height photo via differentiable .sel rendering]
 
 ## interfaces
