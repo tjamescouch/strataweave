@@ -51,7 +51,7 @@ Then open <http://127.0.0.1:8000/viewer/>. Opening the file directly does not wo
 - **Source.** Presets take their text from `world_fabric.sel`. In your own surface the first two parameters are the coordinates;
   `phase`, `seed` and `time` are supplied, and any other parameter gets a slider. While the source has an error, the last version
   that compiled stays on screen and is labelled as such. Your edits are kept in the browser, preset by preset, until you press
-  Restore preset.
+  Restore preset. If another tab changes them, the page says so and lets you pick which to keep.
 - **Views.** Silk with a thin film, architectural weaves, caustics, and terrain under the sky, clouds and aurora. Sheets can be bent into
   a column or a torus.
 - **Export.** Albedo, height and normal maps from 256 to 4096 px, as 8-bit PNG or 32-bit float EXR. In EXR the albedo is linear and

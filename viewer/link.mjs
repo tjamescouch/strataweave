@@ -16,7 +16,9 @@ export function heightChoices(fabric, view) {
 }
 
 /** Whether two expressions have the same values, within 1e-6 of the largest, at points spread over the parameters' ranges.
-    Where the derivative has a value the declared one must have one too; where it has none there is nothing to compare. */
+    Where the derivative has a value the declared one must have one too; where it has none there is nothing to compare.
+    exp(x) / (1 + exp(x))^2 has a value however large x is, though a float64 gives none past 709, and few digits just short of its smallest:
+    points that do not agree outright are worked out again with wider numbers. */
 function agree(graph, derivative, declared, view) {
   if (derivative === declared) return true;
   const n = 1000, env = {};
@@ -28,9 +30,22 @@ function agree(graph, derivative, declared, view) {
   }
   const [x, y] = graph.evaluate([derivative, declared], env, n);
   let gap = 0, largest = 0;
-  for (let i = 0; i < n; i++) if (Number.isFinite(x[i])) {
-    if (!Number.isFinite(y[i])) return false;
-    gap = Math.max(gap, Math.abs(x[i] - y[i])); largest = Math.max(largest, Math.abs(x[i]), Math.abs(y[i]));
+  const compare = (p, q) => { gap = Math.max(gap, Math.abs(p - q)); largest = Math.max(largest, Math.abs(p), Math.abs(q)); };
+  const far = [];
+  for (let i = 0; i < n; i++) if (Number.isFinite(x[i]) && Math.abs(x[i] - y[i]) <= 1e-6 * Math.abs(x[i])) compare(x[i], y[i]); else far.push(i);
+  if (far.length) {
+    const [[xm, xe], [ym, ye]] = graph.evaluateWide([derivative, declared], Object.fromEntries(Object.entries(env).map(([k, v]) => [k, Float64Array.from(far, (i) => v[i])])), far.length);
+    for (let i = 0; i < far.length; i++) {
+      const a = x[far[i]], b = y[far[i]];
+      if (!Number.isFinite(xm[i]) || !Number.isFinite(ym[i])) {
+        if (Number.isFinite(a) && Number.isFinite(b)) compare(a, b);
+        else if (Number.isNaN(ym[i]) && (Number.isFinite(xm[i]) || Number.isFinite(a))) return false;
+        continue;
+      }
+      const p = xm[i] * 2 ** xe[i], q = ym[i] * 2 ** ye[i], by = ye[i] - xe[i];
+      if (Number.isFinite(p) && Number.isFinite(q)) compare(p, q);
+      else if (Math.abs(by) > 2 || Math.abs(xm[i] - ym[i] * 2 ** by) > 1e-6 * Math.abs(xm[i])) return false;      // too large for one scale: each against its own
+    }
   }
   return gap <= 1e-6 * largest;
 }

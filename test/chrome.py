@@ -104,7 +104,7 @@ def run(job: dict, extra: list[str] = [], timeout: float = 300) -> dict:
 
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    flags = ["--headless=new", "--no-first-run", "--no-default-browser-check", "--disable-background-timer-throttling", "--enable-unsafe-webgpu", "--hide-scrollbars", "--window-size=1600,1100", "--enable-logging=stderr", *extra]
+    flags = ["--headless=new", "--no-first-run", "--no-default-browser-check", "--use-mock-keychain", "--password-store=basic", "--disable-background-timer-throttling", "--enable-unsafe-webgpu", "--hide-scrollbars", "--window-size=1600,1100", "--enable-logging=stderr", *extra]
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as home, tempfile.TemporaryFile("w+", errors="replace") as said:
         chrome = subprocess.Popen([find(), *flags, f"--user-data-dir={home}", f"http://127.0.0.1:{server.server_port}/test/browser/studio.html"], stdout=subprocess.DEVNULL, stderr=said)
         try:

@@ -172,6 +172,47 @@ export class Graph {
     }
     return roots.map((r) => at.get(r));
   }
+
+  /** The same for values past what a float64 holds: each root as [m, e], for m * 2^e. m is NaN where there is no value,
+      such as the root of a negative number, and Infinity where even this cannot tell, such as exp(exp(x)) for a large x. */
+  evaluateWide(roots, env, n = 1) {
+    const at = new Map(), unknown = (m) => m === Infinity;
+    for (const id of this.order(roots)) {
+      const { op, a, b, val } = this.nodes[id], M = new Float64Array(n), E = new Float64Array(n), [xm, xe] = at.get(a) ?? [], [ym, ye] = at.get(b) ?? [];
+      for (let i = 0; i < n; i++) {
+        let m, e = 0;
+        if (op === "num" || op === "var") m = op === "num" ? val : typeof env[val] === "number" ? env[val] : env[val][i];
+        else {
+          const p = xm[i], pe = xe[i], q = ym?.[i], qe = ye?.[i];
+          if (Number.isNaN(p) || Number.isNaN(q)) m = NaN;
+          else if (unknown(p) || unknown(q)) m = Infinity;
+          else if (op === "+" || op === "-") {
+            const r = op === "+" ? q : -q;
+            [m, e] = p === 0 ? [r, qe] : r === 0 || pe >= qe ? [p + r * 2 ** (qe - pe), pe] : [r + p * 2 ** (pe - qe), qe];
+          } else if (op === "*") [m, e] = [p * q, pe + qe];
+          else if (op === "/") [m, e] = [q === 0 ? NaN : p / q, pe - qe];
+          else if (op === "neg") [m, e] = [-p, pe];
+          else if (op === "sqrt") [m, e] = pe % 2 ? [Math.sqrt(2 * p), (pe - 1) / 2] : [Math.sqrt(p), pe / 2];
+          else if (op === "pow") {
+            const k = q * 2 ** qe, bits = k * (pe + Math.log2(Math.abs(p)));
+            if (p === 0 || k === 0) m = k === 0 ? 1 : k > 0 ? 0 : NaN;
+            else if (p < 0 && !Number.isInteger(k)) m = NaN;
+            else if (Math.abs(bits) > 1e9) m = Infinity;
+            else [m, e] = [(p < 0 && k % 2 ? -1 : 1) * 2 ** (bits - Math.floor(bits)), Math.floor(bits)];
+          } else {
+            const x = p * 2 ** pe, bits = x / Math.LN2;
+            if (!Number.isFinite(x) || (op === "exp" && Math.abs(x) > 1e9)) m = Infinity;
+            else [m, e] = op === "exp" ? [2 ** (bits - Math.floor(bits)), Math.floor(bits)] : [FUNCS[op](x), 0];
+          }
+        }
+        if (Number.isFinite(m) && m !== 0) { const k = Math.floor(Math.log2(Math.abs(m))); m /= 2 ** k; e += k; } else e = 0;
+        M[i] = m;
+        E[i] = e;
+      }
+      at.set(id, [M, E]);
+    }
+    return roots.map((r) => at.get(r));
+  }
 }
 
 const LANG = {
