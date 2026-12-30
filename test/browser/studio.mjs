@@ -1,5 +1,5 @@
 // Drives the real studio page in a frame, as /job asks, and posts what happened to /answer for test/test_studio.py to judge.
-import { OFFSETS } from "/viewer/shaders.mjs";
+import { OFFSETS, toGLSL, TRIG, UNIFORM_FLOATS } from "/viewer/shaders.mjs";
 import { PRESETS } from "/viewer/presets.mjs";
 
 const job = await (await fetch("/job")).json(), sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -66,8 +66,9 @@ async function look({ s }) {
 }
 
 /** The raw values the shader computes: map 1 is (normal, height), map 2 is (h, dh/du, dh/dv, laplacian). */
-async function raw({ s }, name, map, size) {
+async function raw({ s }, name, map, size, anim) {
   const base = s.uniforms(), all = new Float32Array(size * size * 4);
+  if (anim) base.set(anim, OFFSETS.anim);      // phase, seed, time and frequency of the caller's own, not of the moment
   for await (const { row, data } of s.backend.bake(s.live.program, size, (at) => { const u = base.slice(); u.set([map, at, size, 0], OFFSETS.bake); return u; })) all.set(data, row * size * 4);
   await send(`/file/${name}`, all);
   const at = (k, n) => [...base.slice(OFFSETS[k], OFFSETS[k] + n)];
@@ -139,6 +140,60 @@ const MODES = {
       out.module = gl.getShaderParameter(s, gl.COMPILE_STATUS) ? [] : [gl.getShaderInfoLog(s)];
     }
     return out;
+  },
+
+  /** Every function of the file, with the page's sine and cosine. job.calls: { name: { domain: [a0, b0, width, height], rest: [the other arguments] } } */
+  async functions() {
+    const st = await open("preset=file", 300, 300), { backend } = st.s, { fabric } = st.s.live, calls = JSON.parse(job.calls), n = 64, names = [...fabric.fns.keys()], out = { backend: backend.name, names };
+    const sel = TRIG + fabric.emitTargets().webgpu_wgsl.replace(/\b(sin|cos)\(/g, "sel_$1("), blocks = UNIFORM_FLOATS / 4;
+    const args = (f) => ["a", "b", ...calls[f].rest.map((_, i) => `U.v[${2 + (i >> 2)}].${"xyzw"[i & 3]}`)].slice(0, fabric.fns.get(f).params.length).join(", ");
+    const body = `${sel}
+fn bake(texel: vec2f) -> vec4f {
+  let a: f32 = U.v[1].x + U.v[1].z * texel.x / ${n}.0;
+  let b: f32 = U.v[1].y + U.v[1].w * texel.y / ${n}.0;
+${names.map((f, i) => `  if (U.v[0].x < ${i}.5) { return vec4f(sel_${f}(${args(f)}), a, b, 1.0); }`).join("\n")}
+  return vec4f(0.0);
+}`;
+    const head = `#version 300 es\nprecision highp float;\nprecision highp int;\nlayout(std140) uniform Uniforms { vec4 v[${blocks}]; } U;\n`, flat = `${head}void main() { gl_Position = vec4(vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2)) * 2.0 - 1.0, 1.0, 1.0); }`;
+    const plain = [flat, `${head}out vec4 color;\nvoid main() { color = U.v[0]; }`];
+    const program = await backend.build({
+      wgsl: `struct Uniforms { v: array<vec4f, ${blocks}> };\n@group(0) @binding(0) var<uniform> U: Uniforms;\n${body}
+@vertex fn vs_flat(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f { return vec4f(vec2f(f32((i << 1u) & 2u), f32(i & 2u)) * 2.0 - 1.0, 1.0, 1.0); }
+@vertex fn vs_mesh(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f { return vec4f(f32(i)); }
+@fragment fn fs_mesh() -> @location(0) vec4f { return U.v[0]; }
+@fragment fn fs_sky() -> @location(0) vec4f { return U.v[0]; }
+@fragment fn fs_bake(@builtin(position) at: vec4f) -> @location(0) vec4f { return bake(floor(at.xy)); }`,
+      glsl: { mesh: plain, sky: plain, bake: [flat, `${head}${toGLSL(body)}\nout vec4 color;\nvoid main() { color = bake(floor(gl_FragCoord.xy)); }`] },
+    });
+    for (const [i, f] of names.entries()) {
+      const u = new Float32Array(UNIFORM_FLOATS);
+      u[0] = i;
+      u.set(calls[f].domain, 4);
+      u.set(calls[f].rest, 8);
+      for await (const { data } of backend.bake(program, n, () => u)) await send(`/file/${f}`, data);
+    }
+    return out;
+  },
+
+  /** What every view's own shader computes, at one moment that is the same on every run. */
+  async raws() {
+    const st = await open("preset=silk", 300, 300), out = { backend: st.s.backend.name, raw: [] };
+    for (const key of Object.keys(PRESETS)) if (key !== "file" && key !== "sky") {
+      await show(st, key);
+      for (const map of [1, 2]) out.raw.push({ preset: key, ...await raw(st, `${key}-${map}`, map, 128, [7.266, 42, 12.5, 1]) });
+    }
+    return out;
+  },
+
+  /** Maps above the smallest size. job.sizes: [[preset, size], ...] */
+  async sizes() {
+    const st = await open("preset=concrete", 700, 520);
+    for (const [key, size] of JSON.parse(job.sizes)) {
+      await show(st, key);
+      if (key === "strata") change(st, st.$("biome"), "desert");
+      for (const [map, format] of [["albedo", "png"], ["normal", "png"], ["normal", "exr"], ["height", "png"], ["height", "exr"]]) await send(`/file/${key}-${size}-${map}.${format}`, await st.s.makeMap(map, format, size));
+    }
+    return {};
   },
 
   async exports() {

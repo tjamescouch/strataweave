@@ -223,6 +223,20 @@ s_dv(u, v) = '[v] s(u, v)"""
         self.assertEqual((ROOT / "viewer/world_fabric.sel").read_text(encoding="utf-8"), WORLD)
 
 
+def _calls():
+    """What each function of the file is called with on the GPU: a square of its first two parameters, and values for the rest."""
+    rest = {"phase": 7.266, "seed": 42.0, "time": 12.5, "c0": 1.0, "c1": 0.9, "c2": 1.2, "w0": 1.1, "wz0": 0.7, "height_t": 0.8, "mid_c": 0.5, "high_c": 0.9, "hor_c": 0.8, "sa": 40.0, "sb": 25.0}
+    first = {"x": (-1400.0, 2800.0), "z": (-1400.0, 2800.0), "theta": (-math.pi, 2 * math.pi), "phi": (-math.pi / 2, math.pi), "bump_t": (0.0, 1.0), "low_c": (0.1, 0.8), "elev": (-0.2, 1.2), "zen_c": (0.1, 0.8), "sharp": (5.0, 700.0), "s": (-1.0, 2.0)}
+    out = {}
+    for name, (params, _) in DEFAULT_FABRIC.expanded_fns.items():
+        (a0, w), (b0, h) = [first.get(p, (0.0, 2 * math.pi)) for p in (*params, "")[:2]]
+        out[name] = {"domain": [a0, b0, w, h], "rest": [rest[p] for p in params[2:]]}
+    return out
+
+
+CALLS = _calls()
+
+
 class Browser:
     """What the page does on one backend. Each mode of test/browser/studio.mjs runs once, when a test first asks for it."""
     backend = ""
@@ -285,6 +299,41 @@ class Browser:
                     np.testing.assert_allclose(np.linalg.norm(data[..., :3], axis=-1), 1.0, atol=1e-5)
                     self.assertGreater(data[..., 2].min(), 0)
         self.assertEqual(seen, set(slopes))
+
+    def test_every_function_has_pythons_values_on_the_gpu(self):
+        got = self.answer("functions", calls=json.dumps(CALLS))
+        self.assertEqual(sorted(got["names"]), sorted(DEFAULT_FABRIC.expanded_fns))
+        for name, (params, _) in DEFAULT_FABRIC.expanded_fns.items():
+            seen = np.frombuffer(got["files"][name], "<f4").reshape(64, 64, 4).astype(float)
+            (x0, y0, w, h), at = CALLS[name]["domain"], np.arange(64) / 64
+            a, b = np.meshgrid(x0 + w * at, y0 + h * at, indexing="xy")
+            want = np.broadcast_to(DEFAULT_FABRIC.call(name, *[a, b, *CALLS[name]["rest"]][:len(params)]), a.shape)
+            slope = re.search(r"_(d[uvxz]|laplacian|curl_[xy])$", name)
+            most = float(np.abs(want).max())
+            with self.subTest(function=name):
+                self.assertGreater(np.ptp(want), 0)                    # a call that shows something
+                np.testing.assert_allclose(seen[..., 0], want, atol=max(2e-3, 2e-4 * most) if slope else 2e-4 * max(1.0, most), rtol=0)
+
+    def test_larger_maps_are_pythons_too(self):
+        # every surface above one strip; the largest sizes are too slow without a GPU
+        sizes = [[k, 512 if chrome.software() else 1024] for k in ("strata", *BUILDING_SURFACES)] + ([] if chrome.software() else [["glass", 2048], ["plate", 4096]])
+        got = self.answer("sizes", sizes=json.dumps(sizes))
+        for key, size in sizes:
+            n = min(size, 1024)                                # above that, every second or fourth texel is one of Python's 1024 px map
+            step = size // n
+            albedo, _, normals = synthesize_tileable_textures("desert", n, 42) if key == "strata" else synthesize_building_surface(key, n, 42)
+            u = np.arange(n) * 2 * math.pi / n
+            raw = np.asarray(DEFAULT_FABRIC.call("fbm_weave" if key == "strata" else f"{key}_height", *np.meshgrid(u, u, indexing="xy"), 42 * 0.173))
+            with self.subTest(surface=key, size=size):
+                whole = {name: self.decode(got, f"{key}-{size}-{name}") for name in ("albedo.png", "normal.png", "normal.exr", "height.png", "height.exr")}
+                self.assertEqual({m.shape[:2] for m in whole.values()}, {(size, size)})
+                read = lambda name: whole[name][::step, ::step]  # noqa: B023, E731
+                low, high = whole["height.exr"].min(), whole["height.exr"].max()
+                self.assertLessEqual(np.abs(read("albedo.png")[..., :3].astype(int) - albedo.astype(int)).max(), 1)
+                np.testing.assert_allclose(read("height.exr"), raw, atol=2e-4, rtol=0)
+                self.assertLessEqual(np.abs(read("height.png")[..., 0] - 255 * (raw - low) / (high - low)).max(), 0.7)
+                np.testing.assert_allclose(read("normal.exr"), normals, atol=1e-3, rtol=0)
+                self.assertLessEqual(np.abs(read("normal.png")[..., :3] - 255 * (0.5 + 0.5 * normals)).max(), 0.7)
 
     def decode(self, got, name):
         need(cv2, "OpenCV")
@@ -450,6 +499,25 @@ class Browser:
         paths = {p.split("?")[0] for p in self.answer("editing")["paths"]} - {"/job", "/favicon.ico"}
         self.assertTrue(all((ROOT / p.lstrip("/")).exists() for p in paths), paths)
         self.assertIn("/viewer/world_fabric.sel", paths)
+
+
+class TestBackendsAgree(unittest.TestCase):
+    def test_webgpu_and_webgl2_have_the_same_values(self):
+        need(chrome.find(), "Chrome")
+        if chrome.software():
+            self.skipTest("the two software backends are not one GPU")
+        a, b = [chrome.run({"mode": "functions", "backend": k, "calls": json.dumps(CALLS)}) for k in ("webgpu", "webgl2")]
+        self.assertEqual((a["backend"], b["backend"], a["errors"], b["errors"]), ("WebGPU", "WebGL2", [], []))
+        for name in DEFAULT_FABRIC.expanded_fns:
+            with self.subTest(function=name):
+                np.testing.assert_allclose(*[np.frombuffer(x["files"][name], "<f4").reshape(-1, 4)[:, 0].astype(float) for x in (a, b)], atol=2e-5, rtol=0)
+        # the same for the shaders the page draws and exports with: normal and height, then height, slopes and laplacian
+        a, b = [chrome.run({"mode": "raws", "backend": k}) for k in ("webgpu", "webgl2")]
+        self.assertEqual((a["backend"], b["backend"], a["errors"], b["errors"], a["raw"]), ("WebGPU", "WebGL2", [], [], b["raw"]))
+        self.assertEqual(len(a["raw"]), 20)
+        for r in a["raw"]:
+            with self.subTest(preset=r["preset"], map=r["map"]):
+                np.testing.assert_allclose(*[np.frombuffer(x["files"][r["name"]], "<f4").astype(float) for x in (a, b)], atol=2e-5, rtol=0)
 
 
 class TestWebGPU(Browser, unittest.TestCase):

@@ -54,9 +54,9 @@ depends on:
 | normal, each component | `1e-3` | `8e-5` |
 | normal length | `1` within `1e-5`, `z > 0` | `2e-7` |
 
-- WebGPU and WebGL2 on one gpu agree within `2e-5` in height and slope [partial: measured on an Apple M3 Ultra; no test compares them directly]
-- every other function of [world-fabric](world-fabric.md) agrees with Python on the gpu within the same bounds [partial: strata, tone, and rust are checked only through exported albedo; water, sky, and grass sway are not checked]
-- at frequency `1`, phase `0`, and normal scale `1`, an exported map of `256` to `4096` px equals the one from [texture-synthesizer](texture-synthesizer.md): albedo within `1` step of `255`, EXR height within `2e-4`, EXR normal within `1e-3`, and PNG normal and height within `0.7` step [partial: the tests cover the desert weave and all five building surfaces at `256` px, and only the `concrete` height above that]
+- WebGPU and WebGL2 on one gpu agree within `2e-5` in height and slope [partial: tested on an Apple M3 Ultra only, where the largest difference is `1.6e-5` m in the height of terrain and `9e-6` elsewhere]
+- every other function of [world-fabric](world-fabric.md) agrees with Python on the gpu within the same bounds
+- at frequency `1`, phase `0`, and normal scale `1`, an exported map of `256` to `4096` px equals the one from [texture-synthesizer](texture-synthesizer.md): albedo within `1` step of `255`, EXR height within `2e-4`, EXR normal within `1e-3`, and PNG normal and height within `0.7` step [partial: the tests cover the desert weave and all five building surfaces up to `1024` px, with `glass` at `2048` px and `plate` at `4096` px compared at the texels a `1024` px map shares]
 - frequency, phase, normal scale, and seed change an exported map; tiling, relief, and shape do not
 - a file names what it takes to make it again
 - a map with a `NaN` or infinite texel is never saved
